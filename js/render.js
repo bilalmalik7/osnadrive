@@ -2,7 +2,7 @@
 import { box, local, move, hav, lerpAng, D2R, clamp } from './geo.js';
 import { SIGNS, speedSign, TITLES } from './content.js';
 import { Scene3D } from './three3d.js';
-import { roadSurface, laneCenter } from './road.js';
+import { roadSurface, laneCenter, laneMarkingOffsets } from './road.js';
 
 const STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 const M_PER_PX0 = lat => 40075016.7 * Math.cos(lat * D2R) / 512; // metres per px at zoom 0
@@ -32,8 +32,7 @@ export class Renderer {
       if (this.model) {
         this.s3d.setRoute(this.model);
         this.s3d.placeProps(this.model.line.at(this.model.total / 2).p);
-        for (const m of this.markers) m.mk.remove();
-        this.markers = []; this.lightEls = [];
+        for(const m of this.markers)m.el.style.display='none';
         // Fallback vehicle stays available until the first successful 3D frame.
       }
     }).catch(err => { console.warn('3D models unavailable, using simple shapes', err); this.s3d.ready = false; });
@@ -73,10 +72,12 @@ export class Renderer {
     const empty = { type: 'FeatureCollection', features: [] };
     map.addSource('practice-curbs', {type:'geojson', data:empty});
     map.addSource('practice-roads', {type:'geojson', data:empty});
+    map.addSource('practice-paths', {type:'geojson',data:empty});
     // Real-coordinate ribbons at driving zoom only; curb and road are separate
     // layers so intersections join without internal outlines.
     map.addLayer({id:'practice-curbs',type:'fill',source:'practice-curbs',minzoom:16.5,
       paint:{'fill-color':'#b7b6ac','fill-opacity':['interpolate',['linear'],['zoom'],16.5,0,18,1]}});
+    map.addLayer({id:'practice-paths',type:'fill',source:'practice-paths',minzoom:16.5,paint:{'fill-color':['match',['get','kind'],'cycle','#a36a59','#c5c6c1'],'fill-opacity':.95}});
     map.addLayer({id:'practice-roads',type:'fill',source:'practice-roads',minzoom:16.5,
       paint:{'fill-color':'#555b61','fill-opacity':['interpolate',['linear'],['zoom'],16.5,0,18,1]}});
     map.addSource('route', { type: 'geojson', data: empty });
@@ -111,17 +112,18 @@ export class Renderer {
     for (const m of this.markers) m.mk.remove();
     this.markers = []; this.lightEls = [];
     const empty = { type: 'FeatureCollection', features: [] };
-    for (const s of ['route', 'lane', 'veh', 'marks', 'marklines', 'practice-roads', 'practice-curbs', 'practice-buildings']) this.map.getSource(s)?.setData(empty);
+    for (const s of ['route', 'lane', 'veh', 'marks', 'marklines', 'practice-roads', 'practice-curbs', 'practice-paths', 'practice-buildings']) this.map.getSource(s)?.setData(empty);
     if (this.s3d.ready && this.s3d.scene) this.s3d.clearProps();
   }
 
   setRoute(model) {
-    this.clearRoute();
+    this.clearRoute();this.clearQuizActor();
     this.model = model;
     const line = model.line;
     const roads = roadSurface(model);
     this.map.getSource('practice-roads').setData(roads.surface);
     this.map.getSource('practice-curbs').setData(roads.curb);
+    this.map.getSource('practice-paths').setData(roads.paths);
     this.setScenery(model.buildings||[]);
     this.map.getSource('route').setData({ type: 'Feature', geometry: { type: 'LineString', coordinates: model.coords.map(c => [c[1], c[0]]) } });
     // lane band split into one-way / two-way runs
@@ -144,7 +146,6 @@ export class Renderer {
     if (this.s3d.ready) {
       this.s3d.setRoute(model);
       this.s3d.placeProps(line.at(line.total / 2).p);
-      return;
     }
     // fallback without 3D models: HTML signs and lights beside the road (right side)
     const side = d => (model.segAt(d).width || 6) / 2 + 1.2;
@@ -223,7 +224,7 @@ export class Renderer {
     // main roads have lane and edge lines; residential streets usually have none
     for (const r of runs(s => (s.rank >= 3 && !s.rb && s.tags.lane_markings !== 'no' && (s.lanes >= 2 || s.tags.lane_markings === 'yes') ? (s.oneway ? 'one' : 'two') + '|' + (parseFloat(s.tags.width) || 0) + '|' + (s.lanes || 0) : null))) {
       const s = r.s, w = (s.width || 6) / 2;
-      if (r.k.startsWith('two')) L(r.coords, { k: 'dash', w: 0.12, off: 0 });
+      for(const off of laneMarkingOffsets(s)) L(r.coords,{k:'dash',w:.12,off});
       L(r.coords, { k: 'solid', w: 0.15, off: w - 0.25 });
       L(r.coords, { k: 'solid', w: 0.15, off: -(w - 0.25) });
     }
@@ -243,7 +244,7 @@ export class Renderer {
 
   declutter() {
     if (this.live) return;
-    const show = this.map.getZoom() >= 15;
+    const show = this.map.getZoom() >= 15&&(!this.s3d.ready||this.forceSimple||this.s3d.failed);
     for (const m of this.markers) { m.el.style.display = show ? '' : 'none'; m.el.style.setProperty('--s', 1); }
   }
 
@@ -275,6 +276,7 @@ export class Renderer {
         this.s3d.sync(world,cam,simDt,blinkOn);
         if(this.hadFallback){map.getSource('veh').setData({type:'FeatureCollection',features:[]});this.hadFallback=false;}
         this.egoMarker?.remove();this.egoMarker=null;
+        for(const m of this.markers)m.el.style.display='none';
         return;
       }catch(err){
         console.warn('3D render unavailable; switching to road-focused rendering',err);
@@ -309,7 +311,7 @@ export class Renderer {
       if (st !== L.state) { L.el.dataset.state = st; L.state = st; }
     }
     // marker scale by distance, hide far / passed ones
-    if (!this._mt || world.t - this._mt > 0.15) {
+    if (!this._mt || world.t - this._mt > 0.15 || this._mt>world.t) {
       this._mt = world.t;
       const close = cam === 'driver' || cam === 'chase';
       for (const m of this.markers) {
@@ -322,6 +324,30 @@ export class Renderer {
         }
       }
     }
+  }
+
+  clearQuizActor(){
+    this.quizMarker?.remove();this.quizMarker=null;
+  }
+  showQuizActor(world,actor,key){
+    let p;
+    try{
+      if(actor?.lane)p=world.pose(actor)?.p;
+      else if(actor?.kind)p=world.agentPose(actor)?.p;
+      else if(actor?.p)p=actor.p;
+      else if(actor?.stopDist!==undefined)p=world.m.line.at(actor.stopDist).p;
+      // Speed-limit zone questions can refer to the current road instead of an actor.
+      else if(key==='living'||key==='limit30')p=world.m.line.at(world.ego.d+8).p;
+      if(!p||p.some(x=>!Number.isFinite(x)))return false;
+      const screen=this.map.project([p[1],p[0]]),canvas=this.map.getCanvas();
+      const w=canvas.clientWidth,h=canvas.clientHeight;
+      if(w>900?(screen.x<50||screen.x>w-420||screen.y<80||screen.y>h-150):(screen.x<30||screen.x>w-30||screen.y<60||screen.y>h*.55))return false;
+      const label=actor?.kind==='bike'?'Cyclist':actor?.kind==='ped'?'Pedestrian':actor?.kind==='car'||actor?.lane?'Car':key==='signal'||key==='pedsignal'||key==='redsignal'?'Traffic signal':key==='zebra'?'Crossing':'Observe here';
+      this.clearQuizActor();
+      const el=document.createElement('div');el.className='quiz-actor';el.textContent=label;
+      this.quizMarker=new maplibregl.Marker({element:el,anchor:'bottom',offset:[0,-15]}).setLngLat([p[1],p[0]]).addTo(this.map);
+      return true;
+    }catch(err){console.warn('Unable to highlight scene target',err);return false;}
   }
 
   camera(mode, p, hdg, dt) {

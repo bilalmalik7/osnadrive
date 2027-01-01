@@ -292,3 +292,10 @@ body:has(#btnCruise:not(.hidden)):has(#driverControls:not(.hidden)) #thought {bo
 
 #examScenario{position:absolute;z-index:11;left:50%;transform:translateX(-50%);top:126px;padding:8px 12px;color:#ffedc5;background:#423b28e8;border:1px solid #d5b66a;border-radius:8px;font-size:11px;font-weight:700;white-space:nowrap;pointer-events:none}
 @media(max-width:900px){#examScenario{top:105px;font-size:10px;max-width:95vw}}
+
+#modal.quiz-scene{background:linear-gradient(90deg,transparent 58%,#07121d70);backdrop-filter:none;place-items:center end;padding:20px;box-sizing:border-box}
+#modal.quiz-scene .card{width:min(390px,35vw);max-height:82dvh;padding:22px;border:1px solid #b9ddda;box-shadow:0 12px 35px #06141c66}
+#modal.quiz-scene h2{font-size:21px}
+.scene-quiz-hint{font-size:12px;color:#52706e;margin:8px 0 15px}
+.quiz-actor{padding:5px 10px;background:#ffdd7d;border:2px solid #fff4bc;color:#30260b;font-size:12px;font-weight:800;border-radius:8px;box-shadow:0 2px 8px #0005;pointer-events:none}
+@media(max-width:900px){#modal.quiz-scene{place-items:end center;padding:8px;background:linear-gradient(180deg,transparent 48%,#07121d66)}#modal.quiz-scene .card{width:calc(100vw - 16px);max-height:44dvh;padding:15px}#modal.quiz-scene h2{font-size:17px;margin-bottom:8px}#modal.quiz-scene .opt{padding:9px;font-size:13px;margin:6px 0}}

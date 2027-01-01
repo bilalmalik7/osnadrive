@@ -25,6 +25,11 @@ export function examModel(base){
   m.limitAt=d=>m.segAt(d).limit;
   m.limitSigns=m.limitSigns.filter(s=>base.segAt(s.dist).speedMapped);
   if(!base.segAt(0).speedMapped)m.limitSigns.unshift({dist:0,limit:30,scenario:true});
+  const eligibleHazards=m.hazards.filter(h=>!h.inferred&&['stop','signal','pedsignal','give_way','rvl','living_exit','roundabout','zebra'].includes(h.type)&&h.stopDist>=12&&h.stopDist<m.total-6);
+  const eligibleTurns=m.turns.filter(t=>['left','right'].includes(t.dir)&&!t.slight&&t.dist>=12&&t.dist<m.total-6);
+  m.examOpportunities=eligibleHazards.length+eligibleTurns.length;
+  m.examEligible=m.total>=100&&m.examOpportunities>=2;
+  m.examBlockReason=m.examEligible?null:'This route has fewer than two feasible exam checks or is too short. Choose a longer route or use driving practice.';
   return m;
 }
 export function examResult(score,complete){

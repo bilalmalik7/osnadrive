@@ -1,0 +1,43 @@
+# Reference-city package
+
+This registry is intentionally empty until the first legitimate source datasets are imported.
+The app will prefer a versioned same-origin route bundle for an exact route when available,
+falling back to the existing public routing service when unavailable. No route is fabricated.
+
+## Data preparation (zero-cost pilot)
+
+1. Download the authorized Geofabrik Niedersachsen OSM PBF as a dated snapshot (ODbL):
+   https://download.geofabrik.de/europe/germany/niedersachsen/index.html
+   Clip the city's bounding region with osmium, then use a local OSRM/Valhalla container for car routing and OSM corridor extraction.
+   Preserve required database attribution and share-alike. Keep third-party layers separate.
+2. Obtain DGM1 from the LGLN official OpenGeoData download area (CC BY 4.0).
+   Use the official data download rather than scraping a restricted interactive viewer.
+   https://lgln-geodaten.niedersachsen.de/startseite/geodaten_karten/3d_geobasisdaten/dgm/digitale-gelaendemodelle-dgm-143150.html
+   Transform WGS84 positions to ETRS89/UTM32N; preserve DHHN2016 vertical datum and units.
+   Bare-earth terrain is NOT the road deck for bridges or tunnels.
+3. Get LoD2 buildings from the explicit OpenGeoData download: verify dataset terms and provenance.
+   https://lgln-geodaten.niedersachsen.de/startseite/vertrieb_support/geodaten_marktplatz/opengeodata/-220509.html
+4. Municipal traffic signal catalogue: one point per crossing or junction, NOT real controller timings.
+   https://www.geoportal.de/info/32924787-e4ec-422e-83f8-3858a080e8e7
+   Verify each distribution endpoint's rights and actual traffic-sign locations.
+5. The photorealistic 3D city mesh is a separate opportunity, subject to commercial licence.
+   https://geo.osnabrueck.de/osnabrueckin3d/ – public viewing is not permission to redistribute.
+6. Build a canonical local metric lane graph (ASAM OpenDRIVE-compatible) and road deck/colliders independently of visual scenery.
+7. For each of six pilot routes, generate and verify a router response and associated OSM JSON, record data sources,
+   source snapshot dates, licence and attribution, then add a route entry below. Unknown rules remain unscored.
+
+## Format
+
+Manifest: `{"schema":1,"city":"osnabrueck","version":"YYYY-MM-DD-r1","routes":[{"id":"neumarkt-westerberg","from":[52.2727,8.0449],"to":[52.2838,8.023]}]}`
+
+Each `routes/<id>.json` contains:
+- schema: 1
+- id: matching manifest id
+- routing: a valid OSRM-format car-route response
+- osm: OSM corridor with elements (road ways and nodes)
+- sources: each entry has name, HTTPS url, licence, attribution, retrieved (ISO date)
+- optional QA metadata with actual field observations; no invented accuracy claims
+
+Run `node scripts/validate-city-pack.mjs` to validate structure; add `--release` after the manifest path
+to require at least six routes. Passing schema validation does not certify geometric correctness or rights.
+A populated bundle must be reviewed prior to production publication.

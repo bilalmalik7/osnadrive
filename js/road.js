@@ -14,8 +14,24 @@ export function roadWidth(tags = {}) {
 export function laneCenter(seg, oncoming = false) {
   const w = seg.width || roadWidth(seg.tags).metres;
   const lanes = seg.lanes > 0 ? seg.lanes : seg.oneway ? 1 : 2;
+  if(lanes===1)return 0;
   if (seg.oneway) return lanes > 1 ? Math.max(0, w / 2 - w / lanes / 2) : 0;
   return (oncoming ? -1 : 1) * Math.max(0, w / 2 - w / Math.max(2, lanes) / 2);
+}
+// Only render sidewalks/cycleways from explicit tags or separately mapped paths.
+export function sidewalkSides(tags={}){
+  const yes=v=>['yes','both','designated'].includes(v);
+  return [-1,1].filter(side=>{
+    const name=side<0?'left':'right', specific=tags['sidewalk:'+name];
+    if(specific!==undefined)return yes(specific);
+    if(tags['sidewalk:both']!==undefined)return yes(tags['sidewalk:both']);
+    return tags.sidewalk==='both'||tags.sidewalk===name;
+  });
+}
+export function laneMarkingOffsets(seg){
+  if(seg.tags?.lane_markings==='no'||!Number.isInteger(seg.lanes)||seg.lanes<2||seg.lanes>10)return [];
+  const width=seg.width||6;
+  return Array.from({length:seg.lanes-1},(_,i)=>-width/2+(i+1)*width/seg.lanes);
 }
 // Smooth heading and position at vertices in a small window. The route distance
 // remains the OSRM distance; corners are rounded by at most a few metres.
@@ -45,7 +61,7 @@ export function ribbon(coords, width) {
   return {type:'Polygon',coordinates:[ring]};
 }
 export function roadSurface(model) {
-  const surface = [], curb = [];
+  const surface = [], curb = [], paths=[];
   // Use short overlapping road strips rather than a self-intersecting ribbon at U-turns.
   const strip = (a,b,w) => ({type:'Polygon',coordinates:[box(a,bearing(a,b),-.6,hav(a,b)+.6,-w/2,w/2)]});
   const joint=(p,w)=>({type:'Polygon',coordinates:[Array.from({length:13},(_,i)=>local(p,(i%12)*30, w/2,0).reverse())]});
@@ -60,9 +76,25 @@ export function roadSurface(model) {
   };
   // Adjacent mapped roads provide the junction geometry; route surfaces
   // are generated from the routed centerline to keep car/road alignment.
+  const pathStrip=(a,b,left,right,kind,estimated)=>paths.push({type:'Feature',properties:{kind,estimated},geometry:{type:'Polygon',coordinates:[box(a,bearing(a,b),-.3,hav(a,b)+.3,left,right)]}});
+  for(const w of model.pathWays||[]){
+    if(w.tags.tunnel==='yes'||+w.tags.layer)continue;
+    const measured=parseFloat(w.tags.width),width=Number.isFinite(measured)&&measured>=.6&&measured<=12?measured:w.tags.highway==='cycleway'?2.2:1.6;
+    const pts=w.geometry.map(p=>[p.lat,p.lon]);
+    for(let i=1;i<pts.length;i++)if(hav(pts[i-1],pts[i])>.05)pathStrip(pts[i-1],pts[i],-width/2,width/2,w.tags.highway==='cycleway'?'cycle':'foot',width!==measured);
+  }
   for (const w of model.roadWays || []) {
     if (w.tags.bridge === 'yes' || w.tags.tunnel === 'yes' || +w.tags.layer) continue;
-    if (w.geometry?.length > 1) add(w.geometry.map(p=>[p.lat,p.lon]),roadWidth(w.tags).metres);
+    if (w.geometry?.length > 1){
+      const pts=w.geometry.map(p=>[p.lat,p.lon]),width=roadWidth(w.tags).metres;
+      add(pts,width);
+      for(const side of sidewalkSides(w.tags)){
+        const key='sidewalk:'+(side<0?'left':'right')+':width',measured=parseFloat(w.tags[key]||w.tags['sidewalk:both:width']);
+        const sw=Number.isFinite(measured)&&measured>=.5&&measured<=8?measured:1.8;
+        const lo=side<0?-width/2-sw:-(-width/2),hi=side<0?-width/2:width/2+sw;
+        for(let i=1;i<pts.length;i++)if(hav(pts[i-1],pts[i])>.05)pathStrip(pts[i-1],pts[i],lo,hi,'foot',sw!==measured);
+      }
+    }
   }
   let start=0;
   for(let i=1;i<=model.seg.length;i++){
@@ -72,5 +104,5 @@ export function roadSurface(model) {
     add(model.line.slice(d0,d1),model.seg[start].width || 6);
     start=i;
   }
-  return {surface:{type:'FeatureCollection',features:surface},curb:{type:'FeatureCollection',features:curb}};
+  return {surface:{type:'FeatureCollection',features:surface},curb:{type:'FeatureCollection',features:curb},paths:{type:'FeatureCollection',features:paths}};
 }

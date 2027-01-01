@@ -7,6 +7,8 @@ import { thoughtFor, QUIZ, RULES, speedSign, TITLES } from './content.js';
 import { angDiff, clamp } from './geo.js';
 import { inputState } from './practice.js';
 import { examModel, examResult } from './exam.js';
+import { loadCityRoute } from './city-pack.js';
+import { quizContext } from './quiz-context.js';
 
 const PRESETS = [
   { name: 'Hbf → Dom', desc: 'City centre, many traffic lights', a: [52.2728, 8.0618], an: 'Osnabrück Hauptbahnhof', b: [52.2776, 8.0440], bn: 'Dom St. Peter' },
@@ -59,6 +61,7 @@ segGroup('cam', v => setCam(v));
 // ---------------- points & search ----------------
 const pinEls = {};
 function setPoint(which, p, name, country=null) {
+  invalidatePlan();
   document.querySelectorAll('.chip').forEach(b => b.setAttribute('aria-pressed', 'false'));
   S[which] = { p, name, country };
   $(which === 'from' ? 'inFrom' : 'inTo').value = name || '';
@@ -80,7 +83,7 @@ R.map.on('click', async e => {
 for (const [inp, box, which, button] of [['inFrom','sgFrom','from','searchFrom'],['inTo','sgTo','to','searchTo']]) {
   let searchVersion=0;
   $(inp).addEventListener('input',()=>{
-    searchVersion++;S[which]=null;pinEls[which]?.remove();
+    searchVersion++;invalidatePlan();S[which]=null;pinEls[which]?.remove();
     document.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed','false'));$(box).innerHTML='';
   });
   async function search(){
@@ -110,11 +113,20 @@ for (const [inp, box, which, button] of [['inFrom','sgFrom','from','searchFrom']
 
 // ---------------- planning ----------------
 $('btnPlan').onclick = plan;
-let planning = false;
+let planning = false, planVersion=0;
+function invalidatePlan(){
+  ++planVersion;
+  if(S.running)return;
+  S.model=S.baseModel=null;
+  $('controls').classList.add('hidden');$('summary').innerHTML='';
+  try{R?.clearRoute();if(R)R.model=null;}catch{}
+}
 async function plan() {
   if (planning) return;
   if (!S.from || !S.to) { toast('Choose a start and a destination first.'); return; }
   if (S.from.country !== 'de' || S.to.country !== 'de') { toast('German practice rules are supported only in Germany. Search for verified German places or wait for map lookup.'); return; }
+  const from=S.from,to=S.to;
+  invalidatePlan();const version=planVersion;
   planning = true;
   $('btnPlan').disabled = true;
   loading('Preparing the city map…');
@@ -123,20 +135,24 @@ async function plan() {
       const timeout = setTimeout(() => reject(new Error('Map loading timed out. Check your internet connection and try again.')), 25000);
       R.ready.then(value => { clearTimeout(timeout); resolve(value); }, err => { clearTimeout(timeout); reject(err); });
     });
+    if(version!==planVersion)return;
     stopLesson();
     loading('Finding the best route…');
-    const route = await fetchRoute(S.from.p, S.to.p);
+    const cityPack=await loadCityRoute(from.p,to.p);
+    if(version!==planVersion)return;
+    const route = cityPack?.routing||await fetchRoute(from.p,to.p);
+    if(version!==planVersion)return;
     const coords = route.routes[0].geometry.coordinates.map(c => [c[1], c[0]]);
     pinEls.from?.setLngLat(coords[0].slice().reverse());
     pinEls.to?.setLngLat(coords.at(-1).slice().reverse());
     // Routing geometry is sufficient to drive. Optional signs/scenery load without blocking.
-    const model = buildModel(route,{elements:[]});
-    model.limited=true;model.detailsPending=true;
+    const model = buildModel(route,cityPack?.osm||{elements:[]});
+    model.limited=model.matched<.75;model.detailsPending=!cityPack;model.cityPackVersion=cityPack?.version;model.cityPackSources=cityPack?.sources;
     S.model = S.baseModel = model;
     R.setRoute(model);
     showSummary(model);
-    fetchOsm(coords).then(osm=>{
-      if(S.baseModel!==model||S.running)return;
+    if(!cityPack)fetchOsm(coords).then(osm=>{
+      if(version!==planVersion||S.baseModel!==model||S.running)return;
       const detailed=buildModel(route,osm);detailed.limited=detailed.matched<.75;
       S.model=S.baseModel=detailed;
       R.setRoute(detailed);showSummary(detailed);
@@ -146,7 +162,7 @@ async function plan() {
     S.world = null;
   } catch (e) {
     console.error(e);
-    toast('Could not plan the route: ' + e.message);
+    if(version===planVersion)toast('Could not plan the route: ' + e.message);
   } finally { planning = false; $('btnPlan').disabled = false; loading(null); }
 }
 
@@ -165,13 +181,18 @@ function showSummary(m) {
       <div class="stat"><b>${turns.filter(t => t.dir === 'right').length}</b><span>Right turns</span></div>
       <div class="stat"><b>${c(['roundabout'])}</b><span>Roundabouts</span></div>
       <div class="stat"><b>${Math.round(m.matched * 100)}%</b><span>OSM road match</span></div>
-    </div><div class="hint">${m.detailsPending?'Detailed signs are loading in the background. You can already drive. ':m.limited?'Detailed road data temporarily unavailable. Route geometry only; signals and signs may be missing. ':''}Mapped width coverage: ${Math.round(m.measured * 100)}%. Other widths and some limits are estimated; not a surveyed road model.</div>`;
+    </div><div class="hint">${m.cityPackVersion?'Local reference-city route package. ':''}${m.detailsPending?'Detailed signs are loading in the background. You can already drive. ':m.limited?'Detailed road data temporarily unavailable. Route geometry only; signals and signs may be missing. ':''}Mapped width coverage: ${Math.round(m.measured * 100)}% · mapped speed coverage: ${Math.round((m.speedCoverage||0)*100)}%. Other widths and some limits are estimated; not a surveyed road model.</div>`;
+  if(m.cityPackSources?.length){
+    const source=document.createElement('div');source.className='hint';
+    source.textContent='Data: '+m.cityPackSources.map(s=>s.attribution+' · '+s.licence).join(' | ');
+    $('summary').appendChild(source);
+  }
 }
 
 // ---------------- lesson ----------------
 $('btnPlay').onclick = () => {
   if (!S.model) return;
-  if (!S.world || S.world.done) startLesson();
+  if (!S.world || S.world.done) {if(startLesson()===false)return;}
   else { S.paused = !S.paused; resetInput(false); }
   $('btnPlay').textContent = S.paused ? '▶ Continue' : '⏸ Pause';
 };
@@ -183,15 +204,18 @@ $('btnExit').onclick = () => {
 
 function startLesson() {
   resetInput(true);
-  S.model=S.mode==='exam'?examModel(S.baseModel||S.model):(S.baseModel||S.model);
+  const candidate=S.mode==='exam'?examModel(S.baseModel||S.model):(S.baseModel||S.model);
+  if(!candidate)return false;
+  if(candidate.exam&&!candidate.examEligible){toast(candidate.examBlockReason);$('btnPlay').textContent='▶ Drive';return false;}
+  S.model=candidate;
   R.setRoute(S.model);R.map.stop();
-  S.world = new World(S.model, { density: S.density, manual: S.mode !== 'auto', input:S.input });
+  S.world = new World(S.model, { density: S.density, manual: S.mode !== 'auto', input:S.input, quiz:S.mode!=='exam'&&$('chkQuiz').checked });
   S.world.exam=S.mode==='exam';
   $('driverControls').classList.toggle('hidden',!S.world.manual);
   $('speed').classList.toggle('hidden',S.world.manual);
   if(S.world.manual) S.speed=1;
   S.world.on(onEvent);
-  S.running = true; S.paused = false; S.asked.clear(); S.quiz = { right: 0, total: 0 };
+  S.running = true; S.paused = false; S.asked.clear(); S.pendingQuiz=[]; S.quiz = { right: 0, total: 0 };
   S.lastH = null;
   lastLim = null;
   prevH = null; wheel = 0;
@@ -211,7 +235,7 @@ function startLesson() {
 }
 function stopLesson() {
   resetInput(true);
-  S.running = false; S.world = null;
+  S.running = false; S.world = null; S.pendingQuiz=[]; R.clearQuizActor?.();
   $('speed').classList.remove('hidden');
   R.map.keyboard?.enable();
   for(const pin of Object.values(pinEls))pin.getElement().style.visibility='';
@@ -250,12 +274,25 @@ function onEvent(type, d) {
   if (type === 'arrive') { const finishedWorld = S.world; think(thoughtFor('arrive')); setTimeout(() => { if (S.world === finishedWorld && S.running) showEnd(d.stats); }, 1200); return; }
   if(S.world?.exam)return; // No answer coaching during the mock exam.
   let qk = null;
-  if (type === 'approach' && QUIZ[d.h.type]) qk = d.h.type;
+  if(type==='approach'&&QUIZ[d.h.type]){
+    qk=d.h.type;
+    if(d.h.type==='signal'){
+      const seg=S.world.m.segAt(d.h.stopDist),tags=seg.tags||{},side=seg.fwd?'right':'left';
+      const bikeLane=[tags.cycleway,tags['cycleway:both'],tags['cycleway:'+side]].some(v=>v==='lane'||v==='exclusive');
+      qk=bikeLane?'signalbike':'redsignal';
+    }
+  }
   if (type === 'turn' && (d.dir === 'left' || d.dir === 'right')) qk = d.dir;
   if (type === 'limit' && d.living) qk = 'living';
   else if (type === 'limit' && d.lim === 30) qk = 'limit30';
   const th = thoughtFor(type, type === 'turn' ? d : d);
-  if (qk && $('chkQuiz').checked && !S.asked.has(qk)) { S.asked.add(qk); askQuiz(qk, th); return; }
+  if(qk&&$('chkQuiz').checked&&!S.asked.has(qk)){
+    S.pendingQuiz??=[];
+    if(!S.pendingQuiz.some(q=>q.key===qk)){
+      const until=(d.h?.stopDist??d.dist??S.world.ego.d+20)+4;
+      S.pendingQuiz.push({key:qk,event:d,thought:th,until});
+    }
+  }
   if (th) think(th);
 }
 
@@ -276,12 +313,28 @@ function think(th) {
   }
 }
 
+function checkSceneQuiz(w){
+  if(S.paused||S.cam==='free'||!S.pendingQuiz?.length||!$('chkQuiz').checked||w.exam)return;
+  S.pendingQuiz=S.pendingQuiz.filter(q=>q.until>=w.ego.d&&!S.asked.has(q.key));
+  for(const q of S.pendingQuiz){
+    const context=quizContext(w,q.key,q.event);
+    if(!context.ready)continue;
+    // The rendered object must also project inside the visible part of the map
+    // (not enough to merely have its data record in the world).
+    if(!R.showQuizActor(w,context.actor,q.key))continue;
+    S.asked.add(q.key);S.pendingQuiz=S.pendingQuiz.filter(x=>x.key!==q.key);
+    askQuiz(q.key,q.thought);return;
+  }
+}
+
 function askQuiz(key, th) {
   const q = QUIZ[key];
   resetInput(false); S.paused = true;
+  $('btnPlay').textContent='▶ Continue';
+  $('modal').classList.add('quiz-scene');
   const order = q.a.map((t, i) => ({ t, ok: i === 0 })).sort(() => Math.random() - 0.5);
-  $('modalCard').innerHTML = `<div style="color:#667;font-size:12px;font-weight:700;letter-spacing:1px">❓ QUIZ · ${TITLES[key] || (key === 'left' ? 'Left turn' : key === 'right' ? 'Right turn' : 'Speed')}</div>
-    <h2>${q.q}</h2>${order.map((o, i) => `<button class="opt" data-i="${i}">${o.t}</button>`).join('')}<div class="why" id="why"></div>`;
+  $('modalCard').innerHTML = `<div style="color:#667;font-size:12px;font-weight:700;letter-spacing:1px">SCENE PAUSED · ${TITLES[key] || (key === 'left' ? 'Left turn' : key === 'right' ? 'Right turn' : ['signalbike','redsignal'].includes(key)?'Traffic light':'Speed')}</div>
+    <p class="scene-quiz-hint">Look at the highlighted road situation before answering.</p><h2>${q.q}</h2>${order.map((o, i) => `<button class="opt" data-i="${i}">${o.t}</button>`).join('')}<div class="why" id="why"></div>`;
   $('modal').classList.remove('hidden');
   $('modalCard').focus();
   $('modalCard').querySelectorAll('.opt').forEach(b => b.onclick = () => {
@@ -289,11 +342,12 @@ function askQuiz(key, th) {
     S.quiz.total++; if (o.ok) S.quiz.right++;
     $('modalCard').querySelectorAll('.opt').forEach((x, i) => { x.disabled = true; if (order[i].ok) x.classList.add('right'); else if (x === b) x.classList.add('wrong'); });
     $('why').innerHTML = `${o.ok ? '✅ Correct!' : '❌ Not quite.'} ${q.why}<br><br><button class="btn primary" id="qGo">Continue driving</button>`;
-    $('qGo').onclick = () => { $('modal').classList.add('hidden'); S.paused = false; $('btnPlay').textContent = '⏸ Pause'; think(th); updateScore(); };
+    $('qGo').onclick = () => { R.clearQuizActor();$('modal').classList.remove('quiz-scene');$('modal').classList.add('hidden'); S.paused = false; $('btnPlay').textContent = '⏸ Pause'; think(th); updateScore(); };
   });
 }
 
 function showEnd(st,partial=false) {
+  R.clearQuizActor?.();$('modal').classList.remove('quiz-scene');
   S.paused = true;
   resetInput(false);
   const over = st.overSpeed > 1.5 ? '⚠️ Over the limit at times' : '✅ Kept to the speed limits';
@@ -312,6 +366,7 @@ function showEnd(st,partial=false) {
 }
 
 function showRules() {
+  R.clearQuizActor?.();$('modal').classList.remove('quiz-scene');
   $('modalCard').innerHTML = `<h2>📖 German road rules</h2>${RULES.map(([t, d]) => `<div class="rule-item"><b>${t}</b>: ${d}</div>`).join('')}
     <button class="btn primary" id="rClose">Close</button>`;
   $('modal').classList.remove('hidden');
@@ -346,6 +401,7 @@ function loop(now) {
   const blinkOn = (w.t * 1.5) % 1 < 0.5;
   try {
     R.frame(w, S.cam, rdt, blinkOn, w.t-timeBefore);
+    checkSceneQuiz(w);
   } catch (err) {
     if (!loop.err) { loop.err = err; console.error(err); R.forceSimple=true; }
   }
@@ -421,7 +477,8 @@ function hud(w, dt, blinkOn) {
   $('navLight').classList.toggle('hidden', !nl);
   if (nl) $('navLight').dataset.state = w.sig(nl);
   $('dash').classList.toggle('driver-compact', S.cam === 'driver');
-  $('street').textContent = name ? `📍 ${name}` : '📍 Unnamed road';
+  const lanes=segment.lanes>0?segment.lanes+' mapped lane'+(segment.lanes===1?'':'s'):'lane count unavailable';
+  $('street').textContent=(name?name:'Unnamed road')+' · '+lanes;
 
   // cockpit
   if (S.cam === 'driver') {

@@ -54,10 +54,10 @@ export async function fetchOsm(coords) {
   }
   pts.push(coords[coords.length - 1]);
   const ll = pts.map(p => p[0].toFixed(6) + ',' + p[1].toFixed(6)).join(',');
-  const key = 'osna-osm-v5-' + hash(ll);
+  const key = 'osna-osm-v6-' + hash(ll);
   try { const c = JSON.parse(localStorage.getItem(key)); if (c?.data && Date.now()-c.timestamp<86400000) return c.data; } catch { /* ignore */ }
 
-  const hw = 'motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street|service|road';
+  const hw = 'motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street|service|road|footway|cycleway|pedestrian|path';
   const south=Math.min(...coords.map(p=>p[0]))-.00045,north=Math.max(...coords.map(p=>p[0]))+.00045;
   const west=Math.min(...coords.map(p=>p[1]))-.00065,east=Math.max(...coords.map(p=>p[1]))+.00065;
   const box=[south,west,north,east].map(v=>v.toFixed(6)).join(',');

@@ -79,3 +79,23 @@ real signs and your driving instructor.
 - Public routing and OSM servers can be unavailable; a successful route is cached locally for one day. The simulator still needs professional map infrastructure, survey-level lane and elevation data, and unrestricted steering/collision physics before a high-fidelity global launch.
 
 Tests: `node --test tests/practice.test.mjs` (16 checks).
+
+## Reference-city engineering (review branch)
+The next release prioritizes Osnabrück rather than a global launch claim. See
+`docs/osnabrueck-acceptance.md` and GitHub issue #3 for measurable acceptance gates.
+- SI-unit longitudinal vehicle physics with configurable grip, power, braking,
+  drag and grade. The bicycle steering solver is tested separately; route mode
+  still constrains lateral position. Actual surveyed slope and collision mesh remain open.
+- Visible-scene quiz checks wait for eligible actors and live signal states.
+  Right-turn cyclists use a mapped straight-through continuation; a signal
+  bicycle waits on a tagged cycle lane and releases on green.
+- Quizzes highlight their target, pause without hiding the street, and skip
+  fabricated or missing contexts. Mapped lane counts and paths are rendered
+  when tagged; lane widths and untagged markings remain estimates.
+- Initial city-pack loader, provenance schema, validator and import instructions:
+  `data/osnabrueck/README.md`. The real city registry begins **empty**; this is
+  infrastructure for future licensed datasets, not an already downloaded city.
+- Fix assisted STOP/arrival deadlocks, directional speed rules and distance-weighted
+  map matching. Inferred rules are coach-only; infeasible mock exams are blocked.
+- Run `node --test tests/*.test.mjs`, `node scripts/validate-city-pack.mjs`,
+  and review independently on desktop/mobile before promotion.

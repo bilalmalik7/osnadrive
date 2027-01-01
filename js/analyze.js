@@ -39,7 +39,7 @@ function mkSeg(hit) {
   const fwd = hit ? hit.fwd : true;
   const limit = parseLimit(tags, fwd);
   const width = roadWidth(tags);
-  const speedMapped = [tags.maxspeed, tags['maxspeed:forward'], tags['maxspeed:backward'], tags['zone:maxspeed'], tags['maxspeed:type'], tags['source:maxspeed']].some(v=>v && /\d|walk|living|none|rural|motorway/i.test(v));
+  const speedMapped = [tags.maxspeed, tags[fwd ? 'maxspeed:forward' : 'maxspeed:backward'], tags['zone:maxspeed'], tags['maxspeed:type'], tags['source:maxspeed']].some(v=>v && /\d|walk|living|none|rural|motorway/i.test(v));
   let vdrive = limit / 3.6 * 0.97;
   if (hw === 'service') vdrive = Math.min(vdrive, 20 / 3.6);
   return {
@@ -93,9 +93,12 @@ export function buildModel(routeJson, osm, rng = Math.random) {
   let ids = r.legs[0].annotation && r.legs[0].annotation.nodes;
   if (!ids || ids.length !== N) ids = null;
 
-  const ways = [], buildings = buildingFeatures(osm.elements), tagged = new Map();
+  const ways = [], pathWays=[], buildings = buildingFeatures(osm.elements), tagged = new Map();
   for (const e of osm.elements) {
-    if (e.type === 'way' && e.geometry && e.tags?.highway && e.nodes) ways.push(e);
+    if (e.type === 'way' && e.geometry && e.tags?.highway && e.nodes) {
+      if(['footway','cycleway','pedestrian','path'].includes(e.tags.highway))pathWays.push(e);
+      else if(RANK[e.tags.highway]!==undefined)ways.push(e);
+    }
     else if (e.type === 'node' && e.tags) tagged.set(e.id, e);
   }
   const pair = new Map(), nodeWays = new Map();
@@ -127,12 +130,11 @@ export function buildModel(routeJson, osm, rng = Math.random) {
 
   // ---- segments
   const seg = [];
-  let matched = 0;
   for (let i = 0; i < N - 1; i++) {
     let hit = null;
     if (ids) {
       const a = ids[i], b = ids[i + 1];
-      if (a === b && seg.length) { seg.push(seg[seg.length - 1]); matched++; continue; }
+      if (a === b && seg.length) { seg.push({...seg[seg.length - 1]}); continue; }
       hit = pair.get(a + ',' + b);
       if (!hit) {
         // nodes on the same way but not adjacent (OSM data newer than the router's)
@@ -144,7 +146,6 @@ export function buildModel(routeJson, osm, rng = Math.random) {
       }
     }
     if (!hit) hit = nearestWay(ways, coords[i], coords[i + 1]);
-    if (hit) matched++;
     seg.push(mkSeg(hit));
   }
   if (!seg.length) seg.push(mkSeg(null));
@@ -310,10 +311,10 @@ export function buildModel(routeJson, osm, rng = Math.random) {
   for (const j of junctions) {
     if (j.controlled || j.signed || j.dist < 25 || j.dist > line.total - 20) continue;
     const si = seg[j.i - 1], so = seg[Math.min(j.i, seg.length - 1)];
-    if (si.living && !so.living) { hz.push({ ...mkH(j, 'living_exit') }); continue; }
+    if (si.living && !so.living) { hz.push(mkH(j, 'living_exit', {inferred:true})); continue; }
     if (si.tags.priority_road === 'designated') continue;
     if (j.maxSide > j.egoRank && j.maxSide >= 2 && j.side.some(a => a.rank === j.maxSide && a.inflow)) hz.push(mkH(j, 'give_way', { inferred: true }));
-    else if (j.egoRank <= 2 && j.maxSide <= 2 && j.rightArm) hz.push(mkH(j, 'rvl'));
+    else if (j.egoRank <= 2 && j.maxSide <= 2 && j.rightArm) hz.push(mkH(j, 'rvl', {inferred:true}));
   }
   function mkH(j, type, extra = {}) {
     const sd = j.dist - 6, at = line.at(sd);
@@ -406,10 +407,12 @@ export function buildModel(routeJson, osm, rng = Math.random) {
   const trees = [...tagged.values()].filter(n => n.tags.natural === 'tree').map(n => [n.lat, n.lon]);
   const parked = parkedCars({ seg, cum, total: line.total, hazards: hz, turns, junctions }, rng);
 
+  const coverage = predicate => seg.reduce((sum,s,i)=>sum+(predicate(s)?cum[i+1]-cum[i]:0),0)/Math.max(1,line.total);
   return {
-    line, coords, seg, roadWays: ways, buildings, hazards: hz, turns, junctions, rbExits, limitSigns, prioritySigns, trees, parked,
-    total: line.total, duration: r.duration, matched: matched / Math.max(1, N - 1),
-    measured: seg.filter(s=>s.measuredWidth).length / Math.max(1,seg.length),
+    line, coords, seg, roadWays: ways, pathWays, buildings, hazards: hz, turns, junctions, rbExits, limitSigns, prioritySigns, trees, parked,
+    total: line.total, duration: r.duration, matched: coverage(s=>s.matched),
+    measured: coverage(s=>s.measuredWidth),
+    speedCoverage: coverage(s=>s.speedMapped),
     segAt, profileAt,
     limitAt: d => segAt(d).limit,
     oneway: d => segAt(d).oneway,

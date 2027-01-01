@@ -86,8 +86,11 @@ export class World {
           break;
         }
         case 'stop':
-          cap(h.stopDist, 0);
           if (!v.cleared.has(h.id)) {
+            // Once the full stop is acknowledged, do not retain a zero-speed
+            // cap for a front bumper infinitesimally behind the stop line.
+            // That cap can permanently trap assisted drive at the line.
+            cap(h.stopDist, 0);
             consider(h.stopDist, 'stop', h);
             if (g < 1.3 && v.v < 0.2) { v.wait += this.dt; if (v.wait > 2.2) { v.cleared.add(h.id); v.wait = 0; } }
           } else if (this.busy(h)) consider(h.stopDist, 'yield', h);
@@ -179,7 +182,7 @@ export class World {
     const points=[...inPoints,...after.slice(1)];
     const path=new Line(points);
     if(path.total<d0+5)return;
-    this.agents.push({ id:this.nid++,kind:'car',hz:h.id,path,s:0,L:path.total,v:sp,
+    this.agents.push({ id:this.nid++,kind:'car',hz:h.id,armBrg:arm.brg,path,s:0,L:path.total,v:sp,
       passS:Math.min(path.total,d0+6),delay:0,len:4.4,wid:1.82,color:pick(COLORS),shirt:pick(SHIRTS),driver:true });
   }
   spawnPed(h, eta = 6) {
@@ -190,37 +193,67 @@ export class World {
       v: 1.2 + Math.random() * 0.4, passS: width-.5, delay: Math.max(0.5, eta - 5), color: pick(SHIRTS) });
   }
   spawnBike(t) {
-    const d0=Math.max(0,t.dist-42), d1=Math.min(this.m.total,t.dist+10), end=t.dist-d0;
-    this.agents.push({id:this.nid++,kind:'bike',hz:t.id,routeStart:d0,s:0,L:d1-d0,v:5.2+Math.random(),passS:end+3,delay:0,color:pick(SHIRTS)});
+    // At a right turn, a meaningful cyclist must follow the straight mapped
+    // arm, not turn along the learner's route. No mapped arm = no scenario.
+    const m=this.m,j=m.junctions.find(j=>Math.abs(j.dist-t.dist)<18);
+    if(!j)return false;
+    const incoming=m.segAt(Math.max(0,j.dist-8));
+    if(incoming.tags.bicycle==='no'||incoming.hw?.startsWith('motorway'))return false;
+    const arm=j.side.filter(a=>a.path?.length>1&&Math.abs(angDiff(j.inBrg,a.brg))<30)
+      .sort((a,b)=>Math.abs(angDiff(j.inBrg,a.brg))-Math.abs(angDiff(j.inBrg,b.brg)))[0];
+    if(!arm)return false;
+    const start=Math.max(0,j.dist-23),before=m.line.slice(start,j.dist);
+    const after=new Line(arm.path);
+    if(after.total<8)return false;
+    const path=new Line([...before,...after.slice(0,Math.min(34,after.total)).slice(1)]);
+    this.agents.push({id:this.nid++,kind:'bike',hz:t.id,path,routeStart:start,s:0,L:path.total,v:5,
+      passS:Math.min(path.total,j.dist-start+6),delay:0,straightThrough:true,
+      lateral:Math.max(.35,(incoming.width||6)/2-.6),color:'#e4ae20'});
+    return true;
+  }
+  spawnSignalBike(h){
+    const m=this.m,seg=m.segAt(h.stopDist),tags=seg.tags||{},side=seg.fwd?'right':'left';
+    // Signal bicycle scenario is only created where the bikeway is actually tagged.
+    if(![tags.cycleway,tags['cycleway:both'],tags['cycleway:'+side]].some(v=>v==='lane'||v==='exclusive')||tags.bicycle==='no')return false;
+    const start=Math.max(0,h.stopDist-34),end=Math.min(m.total,h.dist+26);
+    if(end-start<15)return false;
+    const path=new Line(m.line.slice(start,end));
+    const stopS=Math.max(0,h.stopDist-start-1);
+    this.agents.push({id:this.nid++,kind:'bike',hz:h.id,path,routeStart:start,s:0,L:path.total,v:4.7,
+      passS:Math.min(path.total,stopS+8),delay:0,signalId:h.id,stopS,
+      lateral:Math.max(.4,(seg.width||6)/2-.75),color:'#e4ae20'});
+    return true;
   }
 
   spawnLogic(dt) {
-    const e = this.ego, m = this.m, dens = this.opts.density;
+    const e = this.ego, m = this.m, dens = this.opts.density, quiz=!!this.opts.quiz;
     if(dens===0)return;
     for (const h of m.hazards) {
       const g = h.stopDist - e.d;
       if (g > 85) break;
-      if (h.rolled || g < 0 || g > 80) continue;
+      if (h.rolled || g < 0 || g > (quiz?40:80)) continue;
       h.rolled = true;
       const arms = h.j ? h.j.side.filter(a => a.inflow).map(a => a.brg) : [];
       const r = Math.random();
       const eta = g / Math.max(e.v * 0.75, 4) + (h.type === 'stop' ? 2.5 : 0.5);
-      if (h.type === 'rvl' && h.j.rightArm && r < 0.6) this.spawnCross(h, h.j.rightArm.brg, { eta });
-      else if ((h.type === 'stop' || h.type === 'give_way' || h.type === 'living_exit') && arms.length && r < 0.55) this.spawnCross(h, pick(arms), { eta });
+      if (h.type === 'rvl' && h.j?.rightArm && (quiz||r < 0.6)) this.spawnCross(h, h.j.rightArm.brg, { eta });
+      else if ((h.type === 'stop' || h.type === 'give_way' || h.type === 'living_exit') && arms.length && (quiz||r < 0.55)) this.spawnCross(h, pick(arms), { eta });
       else if (h.type === 'roundabout' && r < 0.5) this.spawnCross(h, h.inBrg - 80, { v: 6, eta });
-      else if (h.type === 'zebra' && r < 0.65) this.spawnPed(h, eta);
+      else if (h.type === 'zebra' && (quiz||r < 0.65)) this.spawnPed(h,quiz?12:eta);
+      else if(h.type==='signal' && (quiz||r<.6))this.spawnSignalBike(h);
       else if (h.type === 'rail' && r < 0.4) h.closedUntil = this.t + 10 + Math.random() * 8;
     }
     for (const t of m.turns) {
       const g = t.dist - e.d;
       if (t.rolled || g < 0 || g > 95) continue;
-      if (t.dir === 'left' && g < 95) {
+      if (t.dir === 'left' && g < (quiz?45:95)) {
         t.rolled = true;
-        if (dens > 0 && !m.oneway(t.dist + 30) && Math.random() < 0.6 && t.dist + 75 < m.total)
-          this.mkVeh('onc', t.dist + 75, { v: 8 });
-      } else if (t.dir === 'right' && g < 60) {
+        const ahead=t.dist+(quiz?23:75);
+        if (dens > 0 && !m.oneway(ahead) && m.segAt(ahead).lanes!==1 && (quiz||Math.random() < 0.6) && ahead < m.total && !this.vehicles.some(v=>v.lane==='onc'&&Math.abs(v.d-ahead)<15))
+          this.mkVeh('onc', ahead, { v: quiz?5:8 });
+      } else if (t.dir === 'right' && g < (quiz?35:60)) {
         t.rolled = true;
-        if (Math.random() < 0.5) this.spawnBike(t);
+        if (quiz||Math.random() < 0.5) this.spawnBike(t);
       }
     }
     if (dens === 0) return;
@@ -239,7 +272,7 @@ export class World {
     if (this.tOnc <= 0) {
       this.tOnc = (10 - dens * 2.3) * (0.6 + Math.random() * 0.8);
       const d = e.d + 230 + Math.random() * 150;
-      if (d < m.total - 10 && !m.oneway(d) && !this.vehicles.some(o => o.lane === 'onc' && Math.abs(o.d - d) < 30))
+      if (d < m.total - 10 && !m.oneway(d) && m.segAt(d).lanes!==1 && !this.vehicles.some(o => o.lane === 'onc' && Math.abs(o.d - d) < 30))
         this.mkVeh('onc', d, { v: m.profileAt(d) * 0.9 });
     }
     if (this.tFwd <= 0) {
@@ -278,9 +311,14 @@ export class World {
       const c = ctl.get(v), prev = v.d;
       if(v===e && this.manual){
         if(this.input.cruise&&!this.input.brake){
-          steering=driverStep(v,{...this.input,throttle:c.tv>v.v+.4,brake:false},dt,m.segAt(v.d));
+          const priorSpeed=v.v;
+          // Even a small positive target must be reachable near a stop or
+          // destination: a deadband of 0.4 m/s could stall creep forever.
+          steering=driverStep(v,{...this.input,throttle:c.tv>v.v,brake:false},dt,m.segAt(v.d));
           v.v=Math.min(v.v,Math.max(0,c.tv));
           if(c.stopAt<Infinity&&v.d+v.v*dt>c.stopAt&&v.d<=c.stopAt){v.d=c.stopAt;v.v=0;}
+          v.a=(v.v-priorSpeed)/dt;
+          v.brake=v.a<-.6||v.v<.05;
         }else steering=driverStep(v,this.input,dt,m.segAt(v.d));
         const leader=fwd[fwd.indexOf(v)+1];
         const maxD=leader ? leader.d-leader.len/2-v.len/2-1.6 : Infinity;
@@ -314,11 +352,16 @@ export class World {
       const lat = laneCenter(sg,v.lane === 'onc');
       v.lat += clamp(lat - v.lat, -1.2 * dt, 1.2 * dt);
     }
-    for (const a of this.agents) { if (a.delay > 0) a.delay -= dt; else a.s += a.v * dt; }
+    for (const a of this.agents) {
+      if(a.delay>0){a.delay-=dt;continue;}
+      const signal=a.signalId&&m.hazards.find(h=>h.id===a.signalId);
+      if(signal&&a.s<=a.stopS&&this.sig(signal)!=='green')a.s=Math.min(a.stopS,a.s+a.v*dt);
+      else a.s+=a.v*dt;
+    }
     this.agents = this.agents.filter(a => a.s < a.L);
     this.vehicles = this.vehicles.filter(v => v === e || (v.lane === 'fwd'
       ? v.d < v.despawnAt && v.d < m.total - 3 && v.d > e.d - 220
-      : v.d > 2 && v.d > e.d - 90 && !m.oneway(v.d)));
+      : v.d > 2 && v.d > e.d - 90 && !m.oneway(v.d)&&m.segAt(v.d).lanes!==1));
 
     if(this.manual)this.practice.monitor(this,manualPrev,dt,steering);
     this.egoLogic();
@@ -384,7 +427,7 @@ export class World {
     return routePose(this.m.line,v.d,v.lat,v.lane === 'onc');
   }
   agentPose(a) {
-    if(a.path)return routePose(a.path,a.s,1.35);
+    if(a.path)return routePose(a.path,a.s,a.lateral??1.35);
     if(a.routeStart!==undefined){const d=a.routeStart+a.s;return routePose(this.m.line,d,Math.max(0,(this.m.segAt(d).width||6)/2-.5));}
     return { p: move(a.p0, a.brg, a.s), h: a.brg };
   }

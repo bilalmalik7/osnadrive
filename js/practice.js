@@ -1,11 +1,12 @@
 // Route-assisted driving and transparent, simulation-only scoring.
 import { clamp } from './geo.js';
 import { laneCenter } from './road.js';
+import { stepLongitudinal } from './vehicle-physics.js';
 export const inputState = () => ({ throttle:false, brake:false, left:false, right:false, signal:0 });
 export function driverStep(v, input, dt, seg) {
-  const braking = input.brake, acceleration = braking ? -6.5 : input.throttle ? 2.4 : -.65 - .018 * v.v;
-  v.a = acceleration;
-  v.v = clamp(v.v + acceleration * dt,0,38);
+  const braking = input.brake;
+  const physics=stepLongitudinal(v.v,input,dt,{grade:seg.grade??0});
+  v.a=physics.acceleration;v.v=Math.max(0,physics.speed);
   const direction = Number(input.right) - Number(input.left);
   const targetLane = laneCenter(seg);
   const outer = Math.max(.25,(seg.width || 6)/2 - v.wid/2 - .15);
@@ -50,6 +51,7 @@ export class PracticeScore {
     for(const h of m.hazards){
       const g=h.stopDist-front;
       if(g>12)break;
+      if(h.inferred&&!h.scenario)continue; // unverified road rules provide coaching, never real-rule penalties or credits
       if(g>=-.25&&g<=3&&v.v<.20) this.stopTimes.set(h.id,(this.stopTimes.get(h.id)||0)+dt);
       const key='hazard-'+h.id;
       if(!(before<=h.stopDist&&front>h.stopDist))continue;
