@@ -28,7 +28,7 @@ Choose **Drive yourself** or **Guided lesson** in the planner, plan a route, the
 - Score uses simulated traffic and mapped/estimated road rules, **not an official test result**. Unmapped speed limits are labelled estimated and not penalized as verified limits.
 
 ## Road model
-The detailed practice corridor uses geographic polygons, actual OSM way geometry and tagged road widths/lane counts where available. Missing widths are estimated. The vehicle follows the same route corridor; smooth corner poses prevent abrupt lateral jumps. Road-match and measured-width coverage are visible in the route summary. Junction cross traffic follows mapped side-road geometry where available. The map is still a flat world; bridge and tunnel elevation, exact lane topology, physical collisions and free-roaming turns are not surveyed or fully simulated.
+The detailed practice corridor uses geographic polygons, actual OSM way geometry and tagged road widths/lane counts where available. Missing widths are estimated. The vehicle follows the same route corridor; smooth corner poses prevent abrupt lateral jumps. Road-match and measured-width coverage are visible in the route summary. Junction cross traffic follows mapped side-road geometry where available. Nearby building footprints are fetched from OSM; mapped height/levels are used when present, otherwise building height is estimated. A wider chase camera shows more of the street scene. The map is still a flat world; bridge and tunnel elevation, exact lane topology, physical collisions and free-roaming turns are not surveyed or fully simulated.
 
 ## Interface
 - Map-first welcome screen and responsive route planner with descriptive practice-route cards.

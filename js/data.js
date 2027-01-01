@@ -51,13 +51,15 @@ export async function fetchOsm(coords) {
   }
   pts.push(coords[coords.length - 1]);
   const ll = pts.map(p => p[0].toFixed(6) + ',' + p[1].toFixed(6)).join(',');
-  const key = 'osna-osm-v4-' + hash(ll);
+  const key = 'osna-osm-v5-' + hash(ll);
   try { const c = JSON.parse(localStorage.getItem(key)); if (c?.data && Date.now()-c.timestamp<86400000) return c.data; } catch { /* ignore */ }
 
   const hw = 'motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street|service|road';
   const q = `[out:json][timeout:45];
 way(around:35,${ll})["highway"~"^(${hw})$"]->.w;
 .w out body geom;
+way(around:65,${ll})["building"]["building"!="no"];
+out tags geom;
 (
   node(w.w)(around:35,${ll})["highway"];
   node(w.w)(around:35,${ll})["railway"];
@@ -72,7 +74,7 @@ out body;`;
       const r = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), signal: AbortSignal.timeout(55000) });
       if (!r.ok) { lastErr = new Error('Overpass ' + r.status); continue; }
       const j = await r.json();
-      if (!Array.isArray(j.elements) || !j.elements.some(e=>e.type==='way')) throw new Error('No road geometry returned');
+      if (!Array.isArray(j.elements) || !j.elements.some(e=>e.type==='way'&&e.tags?.highway)) throw new Error('No road geometry returned');
       try { localStorage.setItem(key, JSON.stringify({timestamp:Date.now(),data:j})); } catch { /* quota: ignore */ }
       return j;
     } catch (e) { lastErr = e; }

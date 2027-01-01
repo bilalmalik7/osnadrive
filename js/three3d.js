@@ -88,12 +88,8 @@ export class Scene3D {
         sun.shadow.bias = -0.0005;
         self.scene.add(hemi, sun, sun.target);
         self.sun = sun;
-        const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.ShadowMaterial({ opacity: 0.32 }));
-        ground.rotation.x = -Math.PI / 2;
-        ground.position.y = 0.03;
-        ground.receiveShadow = true;
-        self.scene.add(ground);
-        self.ground = ground;
+        // A coplanar shadow plane conflicts with the MapLibre ground/depth buffer.
+        // Grounded props and per-car contact shadows avoid z-fighting.
         self.renderer = new THREE.WebGLRenderer({ canvas: map.getCanvas(), context: gl, antialias: true });
         self.renderer.autoClear = false;
         self.renderer.shadowMap.enabled = true;
@@ -219,8 +215,8 @@ export class Scene3D {
     const g = new THREE.Group();
     const body = c.tpl.clone(true);
     g.add(body);
-    const contact = new THREE.Mesh(new THREE.CircleGeometry(1,32), new THREE.MeshBasicMaterial({color:0x101619,transparent:true,opacity:.32,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1}));
-    contact.rotation.x=-Math.PI/2; contact.position.y=.018; contact.scale.set(c.w*.56,c.l*.51,1); g.add(contact);
+    const contact = new THREE.Mesh(new THREE.CircleGeometry(1,32), new THREE.MeshBasicMaterial({color:0x101619,transparent:true,opacity:.18,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1}));
+    contact.rotation.x=-Math.PI/2; contact.position.y=.018; contact.scale.set(c.w*.49,c.l*.46,1); g.add(contact);
     const wheels = [], fronts = [];
     const paint = isEgo ? 0xf4f4f2 : c.taxi ? 0xeae3c8 : pickPaint(seed);
     const tail = [];

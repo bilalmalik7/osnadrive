@@ -78,9 +78,18 @@ export function buildModel(routeJson, osm, rng = Math.random) {
   let ids = r.legs[0].annotation && r.legs[0].annotation.nodes;
   if (!ids || ids.length !== N) ids = null;
 
-  const ways = [], tagged = new Map();
+  const ways = [], buildings = [], tagged = new Map();
   for (const e of osm.elements) {
-    if (e.type === 'way' && e.geometry && e.tags) ways.push(e);
+    if (e.type === 'way' && e.geometry && e.tags?.highway && e.nodes) ways.push(e);
+    else if(e.type==='way'&&e.geometry&&e.tags?.building&&e.geometry.length>=4){
+      const ring=e.geometry.map(p=>[p.lon,p.lat]);
+      const first=ring[0],last=ring.at(-1);
+      if(first[0]!==last[0]||first[1]!==last[1])continue;
+      const explicit=parseFloat(e.tags.height), levels=parseFloat(e.tags['building:levels']);
+      const height=clamp(Number.isFinite(explicit)&&explicit>1?explicit:Number.isFinite(levels)&&levels>0?levels*3.1:8.5,2.5,100);
+      const color=['#c9b8a5','#c1bbb0','#d3c8b8','#b9ac9c','#c9c4bb','#b7a08a'][Math.abs(Number(e.id)||0)%6];
+      buildings.push({type:'Feature',geometry:{type:'Polygon',coordinates:[ring]},properties:{height,color,estimated:!(explicit>1)&&!(levels>0)}});
+    }
     else if (e.type === 'node' && e.tags) tagged.set(e.id, e);
   }
   const pair = new Map(), nodeWays = new Map();
@@ -377,7 +386,7 @@ export function buildModel(routeJson, osm, rng = Math.random) {
   const parked = parkedCars({ seg, cum, total: line.total, hazards: hz, turns, junctions }, rng);
 
   return {
-    line, coords, seg, roadWays: ways, hazards: hz, turns, junctions, rbExits, limitSigns, prioritySigns, trees, parked,
+    line, coords, seg, roadWays: ways, buildings, hazards: hz, turns, junctions, rbExits, limitSigns, prioritySigns, trees, parked,
     total: line.total, duration: r.duration, matched: matched / Math.max(1, N - 1),
     measured: seg.filter(s=>s.measuredWidth).length / Math.max(1,seg.length),
     segAt, profileAt,

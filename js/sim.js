@@ -28,7 +28,7 @@ export class World {
     this.stats = { waits: 0, stops: 0, overSpeed: 0, time: 0, events: {} };
     for (const h of model.hazards) { h.rolled = h.announced = false; h.closedUntil = 0; h.nextCross = 0; }
     for (const t of model.turns) t.rolled = t.announced = false;
-    this.ego = this.mkVeh('ego', 0, { color: '#1565c0', driver: true });
+    this.ego = this.mkVeh('ego', Math.min(3,model.total/4), { color: '#1565c0', driver: true });
     this.ego.blink = this.manual ? 0 : -1;
     this.tOnc = 2; this.tFwd = 3; this.tBehind = 8;
     const n = [0, 2, 4, 7][opts.density];
@@ -291,7 +291,7 @@ export class World {
           next=Math.max(v.d,end);v.v=0;v.brake=true;
         }
         v.d=next;
-        v.reason=c.reason;v.why=c.rh;
+        v.reason=c.reason==='arrive'&&m.total-v.d>15?null:c.reason;v.why=c.rh;
         continue;
       }
       const a = clamp(2.2 * (c.tv - v.v), -6.5, v.v < 3 ? 2.3 : 1.6);
@@ -371,7 +371,7 @@ export class World {
       this.cool.follow = t + 35;
       this.emit('follow', {});
     }
-    if (t >= this.holdUntil && !this.cool.start) { this.cool.start = 1; this.emit('depart', {}); }
+    if (t >= this.holdUntil && (!this.manual || e.v>.5) && !this.cool.start) { this.cool.start = 1; this.emit('depart', {}); }
     if (e.d >= m.total - e.len / 2 - 0.8 && e.v < 0.2) { this.done = true; this.emit('arrive', { stats: { ...this.stats, practice: this.practice ? { points: this.practice.points, passed: this.practice.passed, violations: this.practice.violations } : null } }); }
   }
 

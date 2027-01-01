@@ -185,9 +185,10 @@ function startLesson() {
   S.lastH = null;
   lastLim = null;
   prevH = null; wheel = 0;
-  updateJourney(0, 0);
+  updateJourney(S.world.ego.d, 0);
   $('btnPlay').textContent = '⏸ Pause';
   $('planner').classList.add('hidden');
+  for(const pin of Object.values(pinEls))pin.getElement().style.visibility='hidden';
   R.map.keyboard?.disable();
   for (const id of ['nav', 'dash', 'street', 'score', 'journey']) $(id).classList.remove('hidden');
   setCam(S.cam === 'free' ? 'chase' : S.cam);
@@ -200,6 +201,7 @@ function stopLesson() {
   S.running = false; S.world = null;
   $('speed').classList.remove('hidden');
   R.map.keyboard?.enable();
+  for(const pin of Object.values(pinEls))pin.getElement().style.visibility='';
   $('driverControls').classList.add('hidden');
   $('practiceFeedback').classList.add('hidden');
   if (R.live) { R.live = false; R.declutter(); }
@@ -229,6 +231,7 @@ function onEvent(type, d) {
     clearTimeout(feedbackTimer);feedbackTimer=setTimeout(()=>el.classList.add('hidden'),4200);
     return;
   }
+  if (type === 'depart' && S.world?.manual) return;
   if (type === 'arrive') { const finishedWorld = S.world; think(thoughtFor('arrive')); setTimeout(() => { if (S.world === finishedWorld && S.running) showEnd(d.stats); }, 1200); return; }
   let qk = null;
   if (type === 'approach' && QUIZ[d.h.type]) qk = d.h.type;

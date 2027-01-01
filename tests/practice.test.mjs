@@ -40,7 +40,7 @@ test('manual throttle, brake, steering and indicators',()=>{
 });
 test('manual world stays stopped until throttle and reaches destination with points',()=>{
  const m=model(), input=inputState(), w=new World(m,{density:0,manual:true,input});
- for(let i=0;i<60;i++)w.step(.04);assert.equal(w.ego.d,0);
+ const initial=w.ego.d;for(let i=0;i<60;i++)w.step(.04);assert.equal(w.ego.d,initial);
  input.throttle=true;
  for(let i=0;i<160;i++)w.step(.04);
  assert.ok(w.ego.d>12);assert.ok(w.practice.points<100,'sustained speeding should score a deduction');
@@ -76,4 +76,12 @@ test('traffic off has no generated agents',()=>{
  const m=model();m.hazards=[{id:1,type:'zebra',stopDist:40,dist:43}];
  const w=new World(m,{density:0,manual:false});for(let i=0;i<250;i++)w.step(.04);
  assert.equal(w.agents.length,0);
+});
+test('OSM building footprints are kept separate from road matching',()=>{
+ const b=structuredClone(osm);
+ const a=local(start,90,12,0), q=local(a,0,10,0), r=local(q,90,10,0), t=local(r,180,10,0);
+ b.elements.push({type:'way',id:100,tags:{building:'yes','building:levels':'3'},geometry:[a,q,r,t,a].map(p=>({lat:p[0],lon:p[1]}))});
+ const m=buildModel(route,b,()=>.5);
+ assert.equal(m.roadWays.length,1);assert.equal(m.buildings.length,1);
+ assert.ok(Math.abs(m.buildings[0].properties.height-9.3)<.001);
 });
