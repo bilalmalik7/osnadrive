@@ -65,7 +65,8 @@ export class Scene3D {
       const wrap = new THREE.Group(); wrap.add(g.scene);
       this.treeTpl = wrap;
     }).catch(() => null);
-    await Promise.all([...carJobs, ...pplJobs, treeJob]);
+    await Promise.allSettled([...carJobs, ...pplJobs, treeJob]);
+    if (!this.cars.length || !this.people.length) throw new Error('Required vehicle or pedestrian assets unavailable');
     this.totalWt = this.cars.reduce((a, c) => a + c.wt, 0);
     this.ready = true;
   }
@@ -87,12 +88,8 @@ export class Scene3D {
         sun.shadow.bias = -0.0005;
         self.scene.add(hemi, sun, sun.target);
         self.sun = sun;
-        const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.ShadowMaterial({ opacity: 0.32 }));
-        ground.rotation.x = -Math.PI / 2;
-        ground.position.y = 0.03;
-        ground.receiveShadow = true;
-        self.scene.add(ground);
-        self.ground = ground;
+        // A coplanar shadow plane conflicts with the MapLibre ground/depth buffer.
+        // Grounded props and per-car contact shadows avoid z-fighting.
         self.renderer = new THREE.WebGLRenderer({ canvas: map.getCanvas(), context: gl, antialias: true });
         self.renderer.autoClear = false;
         self.renderer.shadowMap.enabled = true;
@@ -108,7 +105,8 @@ export class Scene3D {
         self.scene.add(self.dynRoot, self.propRoot);
       },
       render(gl, args) {
-        if (!self.origin) return;
+        if (!self.origin||self.failed) return;
+        try {
         const m = args && args.defaultProjectionData ? args.defaultProjectionData.mainMatrix : args;
         const o = self.origin;
         const l = new THREE.Matrix4().makeTranslation(o.x, o.y, o.z)
@@ -116,10 +114,10 @@ export class Scene3D {
           .multiply(new THREE.Matrix4().makeRotationX(Math.PI / 2));
         self.camera.projectionMatrix = new THREE.Matrix4().fromArray(m).multiply(l);
         const c = self.map.getCanvas();
-        if (self._w !== c.width || self._h !== c.height) { self._w = c.width; self._h = c.height; self.renderer.setSize(c.width, c.height, false); }
         self.renderer.resetState();
+        self.renderer.setViewport(0, 0, c.width, c.height);
         self.renderer.render(self.scene, self.camera);
-        self.map.triggerRepaint();
+        } catch(err){self.failed=true;console.warn('3D layer failed',err);}
       },
     };
   }
@@ -157,7 +155,7 @@ export class Scene3D {
     if (!this.ready || !this.scene) return;
     this.clearProps();
     const line = model.line;
-    const side = d => (model.oneway(d) ? 4.0 : 5.4);
+    const side = d => (model.segAt(d).width || 6) / 2 + 1.2;
     const add = (obj, p, brg) => { obj.rotation.y = yaw(brg); this.propRoot.add(obj); this.props.push({ obj, p }); return obj; };
     for (const h of model.hazards) {
       const at = line.at(h.stopDist), brg = at.brg;
@@ -219,11 +217,13 @@ export class Scene3D {
     const g = new THREE.Group();
     const body = c.tpl.clone(true);
     g.add(body);
+    const contact = new THREE.Mesh(new THREE.CircleGeometry(1,32), new THREE.MeshBasicMaterial({color:0x101619,transparent:true,opacity:.18,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1}));
+    contact.rotation.x=-Math.PI/2; contact.position.y=.018; contact.scale.set(c.w*.49,c.l*.46,1); g.add(contact);
     const wheels = [], fronts = [];
     const paint = isEgo ? 0xf4f4f2 : c.taxi ? 0xeae3c8 : pickPaint(seed);
     const tail = [];
     body.traverse(o => {
-      if (/^wheel|Wheel/.test(o.name) && (o.isGroup || o.isObject3D) && (o.userData.pivot || /^wheel/.test(o.name))) {
+      if (o.userData.pivot) {
         wheels.push(o); if (/front|Front/.test(o.name)) fronts.push(o); o.rotation.order = 'YXZ';
       }
       if (!o.isMesh) return;
@@ -311,7 +311,7 @@ export class Scene3D {
       let o = this.objs.get(key);
       if (!o) { o = make(); this.objs.set(key, o); this.dynRoot.add(o.g); }
       seen.add(key);
-      o.g.position.copy(this.toLocal(p));
+      o.g.position.copy(this.toLocal(p, 0.015));
       o.g.rotation.y = yaw(h);
       if (fn) fn(o);
       return o;
@@ -378,26 +378,26 @@ function pivotWheels(scene) {
     pivot.name = 'pivot-' + w.name; pivot.userData.pivot = true;
     pivot.position.copy(ctr);
     scene.add(pivot);
-    w.position.sub(ctr);
-    pivot.add(w);
+    scene.updateMatrixWorld(true);
+    pivot.attach(w);
   }
 }
 
 function normalizeUniform(scene, len) {
   const box = new THREE.Box3().setFromObject(scene), size = box.getSize(new THREE.Vector3()), ctr = box.getCenter(new THREE.Vector3());
   const s = len / size.z;
-  scene.scale.setScalar(s);
-  scene.position.set(-ctr.x * s, -box.min.y * s, -ctr.z * s);
-  const wrap = new THREE.Group(); wrap.add(scene);
+  const wrap = new THREE.Group();
+  const centered = new THREE.Group(); centered.position.set(-ctr.x, -box.min.y, -ctr.z); centered.add(scene);
+  wrap.add(centered); wrap.scale.setScalar(s);
   return wrap;
 }
 
 function normalize(scene, w, h, l) {
   const box = new THREE.Box3().setFromObject(scene), size = box.getSize(new THREE.Vector3()), ctr = box.getCenter(new THREE.Vector3());
   const sx = w / size.x, sy = h / size.y, sz = l / size.z;
-  scene.scale.set(sx, sy, sz);
-  scene.position.set(-ctr.x * sx, -box.min.y * sy, -ctr.z * sz);
-  const wrap = new THREE.Group(); wrap.add(scene);
+  const wrap = new THREE.Group();
+  const centered = new THREE.Group(); centered.position.set(-ctr.x, -box.min.y, -ctr.z); centered.add(scene);
+  wrap.add(centered); wrap.scale.set(sx, sy, sz);
   return wrap;
 }
 

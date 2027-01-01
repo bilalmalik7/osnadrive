@@ -1,13 +1,13 @@
 # OsnaDrive – learn to drive in Osnabrück
 
-Interactive 3D driving-lesson simulator on real Osnabrück streets.
+Interactive, route-assisted 3D driving practice on mapped streets. Osnabrück is the starting city; German address searches support other cities too.
 
 ## Start
 Double-click `Start OsnaDrive.bat` (needs Python and an internet connection), or run `start.ps1`.
 It opens http://127.0.0.1:8765.
 
 ## What it does
-- Route planning anywhere in Osnabrück (search or click the map), plus practice routes.
+- Route planning between verified German places (explicit address + city search, or map click), with six Osnabrück practice routes. Routes are limited to 12 km for the beta.
 - Reads real OpenStreetMap data along the route: traffic lights, STOP / give-way signs, zebra crossings,
   level crossings, roundabouts, bus stops, speed cameras and speed limits (incl. Tempo-30 zones, play streets).
 - Works out right-before-left junctions (unsigned junctions of equal minor roads with a road on the right)
@@ -17,6 +17,18 @@ It opens http://127.0.0.1:8765.
 - The learner car brakes, yields, indicates and explains every decision as first-person "driver thinks" text
   with the matching rule. Optional voice and quiz mode.
 - Cameras: driver's seat (cockpit with steering wheel), chase, drone, top and free.
+
+## Play
+Choose **Drive yourself** or **Guided lesson** in the planner, plan a route, then press Drive.
+- **W / Up arrow:** accelerate; **S / Down arrow:** brake.
+- **A / D or Left / Right:** adjust position within the route corridor. Curves and junction turns are route-assisted, not free-roaming.
+- **Q / E:** toggle left/right indicator. **Space:** pause/resume.
+- On-screen pedals, steering and indicator buttons work on touch screens too.
+- Score starts at 100; practice errors deduct points (speeding, red lights, missed stops, yielding, indicators, lane and emergency-assist events). Successful checks are counted separately. Exit during a drive for a summary.
+- Score uses simulated traffic and mapped/estimated road rules, **not an official test result**. Unmapped speed limits are labelled estimated and not penalized as verified limits.
+
+## Road model
+The detailed practice corridor uses geographic polygons, actual OSM way geometry and tagged road widths/lane counts where available. Missing widths are estimated. The vehicle follows the same route corridor; smooth corner poses prevent abrupt lateral jumps. Road-match and measured-width coverage are visible in the route summary. Junction cross traffic follows mapped side-road geometry where available. Nearby building footprints are fetched separately from OSM when a small corridor is available; failures never block playback. If detailed road data is unavailable, the route-only fallback warns the player and skips unmapped speed checks;  mapped height/levels are used when present, otherwise building height is estimated. A wider chase camera shows more of the street scene. The map is still a flat world; bridge and tunnel elevation, exact lane topology, physical collisions and free-roaming turns are not surveyed or fully simulated.
 
 ## Interface
 - Map-first welcome screen and responsive route planner with descriptive practice-route cards.
@@ -46,6 +58,24 @@ It opens http://127.0.0.1:8765.
 - `js/content.js` signs, thoughts, rules, quiz
 - `js/main.js` UI and main loop
 
+## Automated checks
+Run `node --test tests/practice.test.mjs` (Node 22+). Tests cover metric widths, route continuity, steering, braking, manual/guided simulation and score deductions.
+
+## Global launch checklist
+- Replace the public demo OSRM/Overpass/Nominatim services with appropriately provisioned, policy-compliant providers or self-hosted services; add server-side caching and rate limiting.
+- Validate road/lane geometry against independently verified samples including complex junctions, bridges, tunnels, elevation and left-hand traffic.
+- Introduce country-specific rules and traffic-side configuration before scoring outside Germany.
+- Add WebGL device testing, physics/collision and accessibility testing, localization, and a privacy review. The current version uses a German rule set only.
+
 ## Limits
 OSM data can be incomplete or outdated. Traffic is simulated, not live. Practice only: always follow the
 real signs and your driving instructor.
+
+## Driving school update
+- The real OSRM route becomes playable immediately; optional detailed OSM road tags load in the background. Starting a lesson freezes that model so live data cannot jump the car.
+- Chase view is now road-focused, with a shallower angle and low-detail building extrusions hidden. Vehicle rendering falls back to simple extrusions and a map-aligned marker if the 3D scene fails.
+- **Assisted drive** is a one-click instructor-assisted throttle in practice mode; braking cancels it. Manual W/S, A/D and Q/E remain available.
+- **Mock driving exam** removes instructor answers, adds explicitly fictional STOP and signal exercises when missing, and applies a simulated 30 km/h rule on unmapped segments. Results require route completion, 85 points, at least two successful checks and no serious violation. This is not a certified German driving exam.
+- Public routing and OSM servers can be unavailable; a successful route is cached locally for one day. The simulator still needs professional map infrastructure, survey-level lane and elevation data, and unrestricted steering/collision physics before a high-fidelity global launch.
+
+Tests: `node --test tests/practice.test.mjs` (16 checks).

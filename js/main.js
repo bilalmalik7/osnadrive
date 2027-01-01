@@ -5,6 +5,8 @@ import { World } from './sim.js';
 import { Renderer } from './render.js';
 import { thoughtFor, QUIZ, RULES, speedSign, TITLES } from './content.js';
 import { angDiff, clamp } from './geo.js';
+import { inputState } from './practice.js';
+import { examModel, examResult } from './exam.js';
 
 const PRESETS = [
   { name: 'Hbf → Dom', desc: 'City centre, many traffic lights', a: [52.2728, 8.0618], an: 'Osnabrück Hauptbahnhof', b: [52.2776, 8.0440], bn: 'Dom St. Peter' },
@@ -16,7 +18,7 @@ const PRESETS = [
 ];
 
 const $ = id => document.getElementById(id);
-const S = { from: null, to: null, model: null, world: null, running: false, paused: false, cam: 'chase', speed: 1, density: 2, asked: new Set(), quiz: { right: 0, total: 0 } };
+const S = { from: null, to: null, model: null, world: null, running: false, paused: false, cam: 'chase', speed: 1, density: 2, mode: 'manual', input: inputState(), asked: new Set(), quiz: { right: 0, total: 0 } };
 let R;
 
 // ---------------- boot ----------------
@@ -33,7 +35,7 @@ PRESETS.forEach(p => {
   title.textContent = p.name; desc.textContent = p.desc;
   c.append(title, desc);
   c.onclick = () => {
-    setPoint('from', p.a, p.an); setPoint('to', p.b, p.bn);
+    setPoint('from', p.a, p.an,'de'); setPoint('to', p.b, p.bn,'de');
     document.querySelectorAll('.chip').forEach(b => b.setAttribute('aria-pressed', String(b === c)));
     plan();
   };
@@ -50,14 +52,15 @@ function collapsePlanner(collapsed) {
 $('btnCollapse').onclick = () => collapsePlanner(!$('planner').classList.contains('collapsed'));
 $('btnRules').onclick = showRules;
 segGroup('density', v => { S.density = +v; });
+segGroup('mode', v => { S.mode = v; $('chkQuiz').disabled=v==='exam'; });
 segGroup('speed', v => { S.speed = +v; });
 segGroup('cam', v => setCam(v));
 
 // ---------------- points & search ----------------
 const pinEls = {};
-function setPoint(which, p, name) {
+function setPoint(which, p, name, country=null) {
   document.querySelectorAll('.chip').forEach(b => b.setAttribute('aria-pressed', 'false'));
-  S[which] = { p, name };
+  S[which] = { p, name, country };
   $(which === 'from' ? 'inFrom' : 'inTo').value = name || '';
   if (pinEls[which]) pinEls[which].remove();
   const el = document.createElement('div');
@@ -72,40 +75,35 @@ R.map.on('click', async e => {
   if (which === 'from' && S.to) { S.to = null; pinEls.to?.remove(); $('inTo').value = ''; }
   setPoint(which, p, '…');
   const n = await reverseName(p);
-  if (S[which] && S[which].p === p) { S[which].name = n; $(which === 'from' ? 'inFrom' : 'inTo').value = n; }
+  if (S[which] && S[which].p === p) { S[which].name = n.name; S[which].country=n.country; $(which === 'from' ? 'inFrom' : 'inTo').value = n.name; }
 });
-for (const [inp, box, which] of [['inFrom', 'sgFrom', 'from'], ['inTo', 'sgTo', 'to']]) {
-  let timer, searchVersion = 0;
-  $(inp).addEventListener('input', () => {
-    const version = ++searchVersion;
-    clearTimeout(timer);
-    S[which] = null;
-    pinEls[which]?.remove();
-    document.querySelectorAll('.chip').forEach(b => b.setAttribute('aria-pressed', 'false'));
-    $(box).innerHTML = '';
-    const q = $(inp).value.trim();
-    if (q.length < 3) { $(box).innerHTML = ''; return; }
-    timer = setTimeout(async () => {
-      try {
-        const res = await searchPlace(q);
-        if (version !== searchVersion) return;
-        $(box).innerHTML = '';
-        res.forEach(r => {
-          const d = document.createElement('button');
-          d.type = 'button';
-          d.textContent = r.name;
-          d.onclick = () => { ++searchVersion; setPoint(which, r.p, r.name); $(box).innerHTML = ''; R.map.flyTo({ center: [r.p[1], r.p[0]], zoom: 15 }); };
-          $(box).appendChild(d);
-        });
-        if (!res.length) $(box).innerHTML = '<div>No match in Osnabrück</div>';
-      } catch { if (version === searchVersion) $(box).innerHTML = ''; }
-    }, 450);
+for (const [inp, box, which, button] of [['inFrom','sgFrom','from','searchFrom'],['inTo','sgTo','to','searchTo']]) {
+  let searchVersion=0;
+  $(inp).addEventListener('input',()=>{
+    searchVersion++;S[which]=null;pinEls[which]?.remove();
+    document.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed','false'));$(box).innerHTML='';
   });
-  // Keep suggestions open while keyboard focus moves through the results.
-  $(inp).closest('.field').addEventListener('focusout', e => {
-    if (!e.currentTarget.contains(e.relatedTarget)) {
-      clearTimeout(timer); ++searchVersion;
-      setTimeout(() => { if (!$(inp).closest('.field').contains(document.activeElement)) $(box).innerHTML = ''; }, 150);
+  async function search(){
+    const q=$(inp).value.trim(), version=++searchVersion;
+    if(q.length<3){$(box).textContent='Enter at least 3 characters';return;}
+    $(box).textContent='Searching…';$(button).disabled=true;
+    try{
+      const res=await searchPlace(q);
+      if(version!==searchVersion)return;$(box).innerHTML='';
+      res.forEach(r=>{
+        const d=document.createElement('button');d.type='button';d.textContent=r.name;
+        d.onclick=()=>{++searchVersion;setPoint(which,r.p,r.name,r.country);$(box).innerHTML='';R.map.flyTo({center:[r.p[1],r.p[0]],zoom:15});};
+        $(box).appendChild(d);
+      });
+      if(!res.length)$(box).textContent='No matching place in Germany';
+    }catch{if(version===searchVersion)$(box).textContent='Search temporarily unavailable';}
+    finally{$(button).disabled=false;}
+  }
+  $(button).onclick=search;
+  $(inp).addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();search();}});
+  $(inp).closest('.field').addEventListener('focusout',e=>{
+    if(!e.currentTarget.contains(e.relatedTarget)){
+      ++searchVersion;setTimeout(()=>{if(!$(inp).closest('.field').contains(document.activeElement))$(box).innerHTML='';},150);
     }
   });
 }
@@ -116,6 +114,7 @@ let planning = false;
 async function plan() {
   if (planning) return;
   if (!S.from || !S.to) { toast('Choose a start and a destination first.'); return; }
+  if (S.from.country !== 'de' || S.to.country !== 'de') { toast('German practice rules are supported only in Germany. Search for verified German places or wait for map lookup.'); return; }
   planning = true;
   $('btnPlan').disabled = true;
   loading('Preparing the city map…');
@@ -127,13 +126,21 @@ async function plan() {
     stopLesson();
     loading('Finding the best route…');
     const route = await fetchRoute(S.from.p, S.to.p);
-    loading('Reading signs, traffic lights and speed limits from OpenStreetMap…');
     const coords = route.routes[0].geometry.coordinates.map(c => [c[1], c[0]]);
-    const osm = await fetchOsm(coords);
-    const model = buildModel(route, osm);
-    S.model = model;
+    pinEls.from?.setLngLat(coords[0].slice().reverse());
+    pinEls.to?.setLngLat(coords.at(-1).slice().reverse());
+    // Routing geometry is sufficient to drive. Optional signs/scenery load without blocking.
+    const model = buildModel(route,{elements:[]});
+    model.limited=true;model.detailsPending=true;
+    S.model = S.baseModel = model;
     R.setRoute(model);
     showSummary(model);
+    fetchOsm(coords).then(osm=>{
+      if(S.baseModel!==model||S.running)return;
+      const detailed=buildModel(route,osm);detailed.limited=detailed.matched<.75;
+      S.model=S.baseModel=detailed;
+      R.setRoute(detailed);showSummary(detailed);
+    }).catch(()=>{model.detailsPending=false;if(S.baseModel===model&&!S.running)showSummary(model);});
     $('controls').classList.remove('hidden');
     if (innerWidth <= 900) collapsePlanner(true);
     S.world = null;
@@ -157,39 +164,62 @@ function showSummary(m) {
       <div class="stat"><b>${turns.filter(t => t.dir === 'left').length}</b><span>Left turns</span></div>
       <div class="stat"><b>${turns.filter(t => t.dir === 'right').length}</b><span>Right turns</span></div>
       <div class="stat"><b>${c(['roundabout'])}</b><span>Roundabouts</span></div>
-      <div class="stat"><b>${Math.round(m.matched * 100)}%</b><span>Road data match</span></div>
-    </div>`;
+      <div class="stat"><b>${Math.round(m.matched * 100)}%</b><span>OSM road match</span></div>
+    </div><div class="hint">${m.detailsPending?'Detailed signs are loading in the background. You can already drive. ':m.limited?'Detailed road data temporarily unavailable. Route geometry only; signals and signs may be missing. ':''}Mapped width coverage: ${Math.round(m.measured * 100)}%. Other widths and some limits are estimated; not a surveyed road model.</div>`;
 }
 
 // ---------------- lesson ----------------
 $('btnPlay').onclick = () => {
   if (!S.model) return;
   if (!S.world || S.world.done) startLesson();
-  else S.paused = !S.paused;
+  else { S.paused = !S.paused; resetInput(false); }
   $('btnPlay').textContent = S.paused ? '▶ Continue' : '⏸ Pause';
 };
 $('btnRestart').onclick = () => { if (S.model) startLesson(); };
-$('btnExit').onclick = () => { stopLesson(); R.overview(); };
+$('btnExit').onclick = () => {
+  if(S.running&&S.world?.manual&&!S.world.done){const w=S.world;showEnd({...w.stats,practice:{points:w.practice.points,passed:w.practice.passed,violations:w.practice.violations}},true);}
+  else { stopLesson(); R.overview(); }
+};
 
 function startLesson() {
-  S.world = new World(S.model, { density: S.density });
+  resetInput(true);
+  S.model=S.mode==='exam'?examModel(S.baseModel||S.model):(S.baseModel||S.model);
+  R.setRoute(S.model);R.map.stop();
+  S.world = new World(S.model, { density: S.density, manual: S.mode !== 'auto', input:S.input });
+  S.world.exam=S.mode==='exam';
+  $('driverControls').classList.toggle('hidden',!S.world.manual);
+  $('speed').classList.toggle('hidden',S.world.manual);
+  if(S.world.manual) S.speed=1;
   S.world.on(onEvent);
   S.running = true; S.paused = false; S.asked.clear(); S.quiz = { right: 0, total: 0 };
   S.lastH = null;
   lastLim = null;
   prevH = null; wheel = 0;
-  updateJourney(0, 0);
+  updateJourney(S.world.ego.d, 0);
   $('btnPlay').textContent = '⏸ Pause';
   $('planner').classList.add('hidden');
+  $('btnCruise').classList.toggle('hidden',!S.world.manual||S.world.exam);
+  for(const pin of Object.values(pinEls))pin.getElement().style.visibility='hidden';
+  R.map.keyboard?.disable();
   for (const id of ['nav', 'dash', 'street', 'score', 'journey']) $(id).classList.remove('hidden');
   setCam(S.cam === 'free' ? 'chase' : S.cam);
-  think(thoughtFor('prestart'));
+  if(S.world.exam) think({think:'Mock exam: drive to the destination. Hold W/Gas, brake with S, and signal with Q/E. The navigation shows your next instruction.',rule:'Simulated exam exercises may differ from actual signs. Unmapped sections use a 30 km/h exercise limit. Not an official test.'});
+  else if(S.world.manual) think({think:'Hold W or Gas to accelerate. You can also tap Assisted drive to move automatically, then brake or tap again to stop the assistance.',rule:'Route-assisted practice; traffic and scoring are simulated.'});
+  else think(thoughtFor('prestart'));
   updateScore();
+  try{R.frame(S.world,S.cam,.016,false,0);hud(S.world,.016,false);}catch(err){console.warn('Initial scene',err);}
 }
 function stopLesson() {
+  resetInput(true);
   S.running = false; S.world = null;
+  $('speed').classList.remove('hidden');
+  R.map.keyboard?.enable();
+  for(const pin of Object.values(pinEls))pin.getElement().style.visibility='';
+  $('driverControls').classList.add('hidden');
+  $('practiceFeedback').classList.add('hidden');
   if (R.live) { R.live = false; R.declutter(); }
-  for (const id of ['nav', 'dash', 'street', 'thought', 'score', 'cockpit', 'journey']) $(id).classList.add('hidden');
+  R.egoMarker?.remove();R.egoMarker=null;
+  for (const id of ['nav', 'dash', 'street', 'thought', 'score', 'cockpit', 'journey', 'examScenario']) $(id).classList.add('hidden');
   $('planner').classList.remove('hidden');
   collapsePlanner(false);
   $('btnPlay').textContent = '▶ Drive';
@@ -205,8 +235,20 @@ function setCam(v) {
 }
 
 // ---------------- events → thoughts / quiz ----------------
+let feedbackTimer;
 function onEvent(type, d) {
+  if(type==='practice'){
+    updateScore();
+    if(S.world?.exam)return;
+    const el=$('practiceFeedback');
+    el.textContent=(d.delta<0?d.delta+' points · ':'✓ ')+d.message;
+    el.classList.toggle('penalty',d.delta<0);el.classList.remove('hidden');
+    clearTimeout(feedbackTimer);feedbackTimer=setTimeout(()=>el.classList.add('hidden'),4200);
+    return;
+  }
+  if (type === 'depart' && S.world?.manual) return;
   if (type === 'arrive') { const finishedWorld = S.world; think(thoughtFor('arrive')); setTimeout(() => { if (S.world === finishedWorld && S.running) showEnd(d.stats); }, 1200); return; }
+  if(S.world?.exam)return; // No answer coaching during the mock exam.
   let qk = null;
   if (type === 'approach' && QUIZ[d.h.type]) qk = d.h.type;
   if (type === 'turn' && (d.dir === 'left' || d.dir === 'right')) qk = d.dir;
@@ -236,7 +278,7 @@ function think(th) {
 
 function askQuiz(key, th) {
   const q = QUIZ[key];
-  S.paused = true;
+  resetInput(false); S.paused = true;
   const order = q.a.map((t, i) => ({ t, ok: i === 0 })).sort(() => Math.random() - 0.5);
   $('modalCard').innerHTML = `<div style="color:#667;font-size:12px;font-weight:700;letter-spacing:1px">❓ QUIZ · ${TITLES[key] || (key === 'left' ? 'Left turn' : key === 'right' ? 'Right turn' : 'Speed')}</div>
     <h2>${q.q}</h2>${order.map((o, i) => `<button class="opt" data-i="${i}">${o.t}</button>`).join('')}<div class="why" id="why"></div>`;
@@ -251,12 +293,16 @@ function askQuiz(key, th) {
   });
 }
 
-function showEnd(st) {
+function showEnd(st,partial=false) {
   S.paused = true;
-  const over = st.overSpeed > 30 ? '⚠️ Over the limit at times' : '✅ Kept to the speed limits';
-  $('modalCard').innerHTML = `<h2>🏁 Lesson complete!</h2>
-    <p>Distance <b>${(S.model.total / 1000).toFixed(1)} km</b> · Time <b>${Math.floor(st.time / 60)}:${String(Math.round(st.time % 60)).padStart(2, '0')}</b> · Waits/yields <b>${st.waits}</b></p>
+  resetInput(false);
+  const over = st.overSpeed > 1.5 ? '⚠️ Over the limit at times' : '✅ Kept to the speed limits';
+  const exam=S.world?.exam&&st.practice?examResult(st.practice,!partial):null;
+  $('modalCard').innerHTML = `<h2>${exam?exam.label:partial ? 'Practice summary' : '🏁 Lesson complete!'}</h2>
+    <p>Distance driven <b>${(Math.min(S.world?.ego.d || 0,S.model.total) / 1000).toFixed(1)} km</b> · Time <b>${Math.floor(st.time / 60)}:${String(Math.round(st.time % 60)).padStart(2, '0')}</b> · Waits/yields <b>${st.waits}</b></p>
     <p>${over}</p>
+    ${st.practice ? `<div class="result-score"><strong>${st.practice.points}<small>/100</small></strong><span>${exam?'Mock exam score':'Practice score'} · ${st.practice.passed} successful checks</span></div>
+    <div class="result-list">${st.practice.violations.length ? st.practice.violations.map(v=>`<div><span>${v.message}</span><b>−${v.points}</b></div>`).join(''):'<p>No scored errors in this simulation.</p>'}</div><p class="result-note">Not an official driving test. Road data, traffic and scoring are simplified. Mock pass requires 85/100, two successful checks and no serious error.</p>` : ''}
     ${S.quiz.total ? `<p>Quiz: <b>${S.quiz.right}/${S.quiz.total}</b> correct</p>` : '<p>Tip: turn on <b>Quiz mode</b> to test yourself next time.</p>'}
     <button class="btn primary" id="eAgain">Drive again</button> <button class="btn" id="eNew">New route</button>`;
   $('modal').classList.remove('hidden');
@@ -275,6 +321,10 @@ function showRules() {
 }
 
 function updateScore() {
+  if(S.world?.manual) {
+    $('score').innerHTML=`<span class="score-title">${S.world.exam?'Mock exam':'Practice score'}${S.model?.limited?' · limited data':''}</span><strong class="score-number">${S.world.practice.points}<small>/100</small></strong><span class="score-note">${S.world.practice.passed} successful checks${S.quiz.total ? ' · Quiz '+S.quiz.right+'/'+S.quiz.total : ''}</span>`;
+    return;
+  }
   $('score').innerHTML = S.quiz.total ? `❓ Quiz ${S.quiz.right}/${S.quiz.total}` : `🚘 Traffic: ${['off', 'light', 'normal', 'busy'][S.density]}`;
 }
 
@@ -286,17 +336,20 @@ function loop(now) {
   last = now;
   const w = S.world;
   if (!w || !S.running) return;
+  const timeBefore=w.t;
   if (!S.paused) {
+    try{
     let sdt = rdt * S.speed;
     while (sdt > 0 && !S.paused) { const h = Math.min(0.04, sdt); w.step(h); sdt -= h; }
+    }catch(err){console.error(err);S.paused=true;resetInput(false);$('btnPlay').textContent='▶ Continue';toast('Simulation paused. Restart the lesson to recover.');}
   }
   const blinkOn = (w.t * 1.5) % 1 < 0.5;
   try {
-    R.frame(w, S.cam, rdt, blinkOn);
-    hud(w, rdt, blinkOn);
+    R.frame(w, S.cam, rdt, blinkOn, w.t-timeBefore);
   } catch (err) {
-    if (!loop.err) { loop.err = err; console.error(err); }
+    if (!loop.err) { loop.err = err; console.error(err); R.forceSimple=true; }
   }
+  try{hud(w,rdt,blinkOn);}catch(err){if(!loop.hudErr){loop.hudErr=err;console.error(err);}}
 }
 requestAnimationFrame(loop);
 window.osnaLoop = loop;
@@ -330,7 +383,9 @@ function hud(w, dt, blinkOn) {
   const g = $('gLim');
   g.setAttribute('x1', 100 + 66 * Math.cos(la)); g.setAttribute('y1', 110 - 66 * Math.sin(la));
   g.setAttribute('x2', 100 + 94 * Math.cos(la)); g.setAttribute('y2', 110 - 94 * Math.sin(la));
-  if (lim !== lastLim) { $('limSign').innerHTML = speedSign(lim, m.segAt(e.d).living); lastLim = lim; }
+  const segment=m.segAt(e.d);
+  $('limitLabel').textContent=segment.scenarioLimit ? 'EXAM LIMIT' : segment.speedMapped ? 'MAPPED LIMIT' : 'EST. LIMIT';
+  if (lim !== lastLim) { $('limSign').innerHTML = speedSign(lim, segment.living); lastLim = lim; }
   $('indL').classList.toggle('on', e.blink < 0 && blinkOn);
   $('indR').classList.toggle('on', e.blink > 0 && blinkOn);
 
@@ -339,7 +394,7 @@ function hud(w, dt, blinkOn) {
     ped: '🚶 Letting pedestrian cross', left: '⬅ Waiting for oncoming traffic', right: '🚲 Letting cyclist pass', rail: '🚂 Level crossing closed',
     clear: '⛔ Junction not clear', start: '🔑 Preparing to pull away', follow: '🚗 Queueing behind car', arrive: '🏁 Arrived' };
   let txt, cls;
-  if (e.v < 0.25) { txt = WAIT[e.reason] || '⏸ Stopped'; cls = 'stop'; }
+  if (e.v < 0.25) { txt = WAIT[e.reason] || (w.manual?'Hold W / Gas to move':'⏸ Stopped'); cls = 'stop'; }
   else if (e.a < -0.6) { txt = e.reason && WAIT[e.reason] && !['arrive', 'start'].includes(e.reason) ? '🦶 Braking: ' + WAIT[e.reason].replace(/^\S+\s/, '').toLowerCase() : '🦶 Braking'; cls = 'warn'; }
   else if (e.a > 0.4) { txt = '⬆ Accelerating'; cls = 'go'; }
   else { txt = '➡ Cruising'; cls = ''; }
@@ -360,6 +415,9 @@ function hud(w, dt, blinkOn) {
   }
   const name = m.nameAt(e.d);
   const nl = m.hazards.find(h => (h.type === 'signal' || h.type === 'pedsignal') && h.stopDist > e.d - 1 && h.stopDist < e.d + 120);
+  const scenario=m.hazards.find(h=>h.scenario&&h.stopDist>=e.d-2&&h.stopDist-e.d<100);
+  $('examScenario').classList.toggle('hidden',!scenario);
+  if(scenario)$('examScenario').textContent='SIMULATED EXERCISE · '+(scenario.type==='stop'?'STOP':'Traffic signal')+' · '+Math.max(0,Math.round(scenario.stopDist-e.d))+' m';
   $('navLight').classList.toggle('hidden', !nl);
   if (nl) $('navLight').dataset.state = w.sig(nl);
   $('dash').classList.toggle('driver-compact', S.cam === 'driver');
@@ -368,7 +426,7 @@ function hud(w, dt, blinkOn) {
   // cockpit
   if (S.cam === 'driver') {
     const h = e.rh ?? 0;
-    const rate = prevH === null ? 0 : angDiff(prevH, h) / Math.max(dt, 1e-3);
+    const rate = S.world.manual ? (Number(S.input.right)-Number(S.input.left))*23 : prevH === null ? 0 : angDiff(prevH, h) / Math.max(dt, 1e-3);
     wheel += (clamp(rate * 9, -420, 420) - wheel) * Math.min(1, dt * 6);
     $('wheel').setAttribute('transform', `translate(480 330) rotate(${wheel.toFixed(1)})`);
     $('ckSpeed').textContent = Math.round(kmh);
@@ -393,11 +451,41 @@ function segGroup(id, fn) {
 function loading(t) { $('loading').classList.toggle('hidden', !t); if (t) $('loadingText').textContent = t; }
 function toast(t) { const el = $('toast'); el.textContent = t; el.style.display = 'block'; clearTimeout(el._t); el._t = setTimeout(() => (el.style.display = 'none'), 4500); }
 
-document.addEventListener('keydown', e => {
-  if (e.key === ' ' && S.running && $('modal').classList.contains('hidden') &&
-      !e.target.closest('button, input, textarea, select, [contenteditable], [role="button"]')) {
-    e.preventDefault(); $('btnPlay').click();
-  }
+const keyMap = {KeyW:'throttle',ArrowUp:'throttle',KeyS:'brake',ArrowDown:'brake',KeyA:'left',ArrowLeft:'left',KeyD:'right',ArrowRight:'right',KeyQ:'signalLeft',KeyE:'signalRight'};
+const pressedKeys = new Set(), heldButtons = new Set();
+let cruise=false;
+$('btnCruise').onclick=()=>{if(!driveActive()||S.world.exam)return;cruise=!cruise;syncDriveInput();};
+const driveActive = () => S.running && !S.paused && S.world?.manual && $('modal').classList.contains('hidden');
+function syncDriveInput(){
+  for(const name of ['throttle','brake','left','right']) S.input[name]=heldButtons.has(name)||[...pressedKeys].some(k=>keyMap[k]===name);
+  if(S.input.brake)cruise=false;
+  S.input.cruise=cruise; $('btnCruise').setAttribute('aria-pressed',String(cruise));$('btnCruise').textContent=cruise?'Stop assistance':'Assisted drive';
+  document.querySelectorAll('[data-drive]').forEach(b=>{
+    const n=b.dataset.drive, active=n==='signalLeft'?S.input.signal===-1:n==='signalRight'?S.input.signal===1:!!S.input[n];
+    b.classList.toggle('pressed',active);if(n.startsWith('signal'))b.setAttribute('aria-pressed',String(active));
+  });
+}
+function resetInput(signal){
+  pressedKeys.clear(); heldButtons.clear();cruise=false; if(signal)S.input.signal=0; syncDriveInput();
+}
+function toggleIndicator(n){const val=n==='signalLeft'?-1:1;S.input.signal=S.input.signal===val?0:val; syncDriveInput();}
+document.querySelectorAll('[data-drive]').forEach(b=>{
+  const n=b.dataset.drive;
+  if(n.startsWith('signal')){b.onclick=()=>{if(driveActive())toggleIndicator(n);};return;}
+  b.addEventListener('pointerdown',e=>{if(!driveActive())return;e.preventDefault();b.setPointerCapture(e.pointerId);heldButtons.add(n);syncDriveInput();});
+  for(const type of ['pointerup','pointercancel','lostpointercapture'])b.addEventListener(type,()=>{heldButtons.delete(n);syncDriveInput();});
 });
+document.addEventListener('keydown',e=>{
+  if(e.target.closest('input,textarea,select,[contenteditable]'))return;
+  if(e.code==='Space'&&S.running&&$('modal').classList.contains('hidden')&&!e.target.closest('button,[role="button"]')){
+    e.preventDefault(); if(!e.repeat)$('btnPlay').click();return;
+  }
+  const action=keyMap[e.code];if(!action||!driveActive())return;
+  e.preventDefault();if(action.startsWith('signal')){if(!e.repeat)toggleIndicator(action);}
+  else{pressedKeys.add(e.code);syncDriveInput();}
+});
+document.addEventListener('keyup',e=>{if(pressedKeys.delete(e.code)){e.preventDefault();syncDriveInput();}});
+window.addEventListener('blur',()=>resetInput(false));
+document.addEventListener('visibilitychange',()=>{if(document.hidden){resetInput(false);if(S.running&&S.world?.manual&&!S.paused){S.paused=true;$('btnPlay').textContent='▶ Continue';}}});
 window.osna = S; // handy for debugging in the console
 window.osnaR = R;

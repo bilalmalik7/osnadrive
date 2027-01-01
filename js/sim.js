@@ -1,6 +1,8 @@
 // Traffic simulation: the learner car (ego), other cars, oncoming traffic,
 // cross traffic, pedestrians, cyclists, traffic lights and level crossings.
-import { local, move, clamp } from './geo.js';
+import { local, move, clamp, Line, angDiff } from './geo.js';
+import { laneCenter, routePose } from './road.js';
+import { PracticeScore, driverStep, inputState } from './practice.js';
 
 const COLORS = ['#e8e8e8', '#222831', '#b71c1c', '#9e9e9e', '#0d47a1', '#2e7d32', '#f5f5f5', '#4e342e', '#37474f', '#c62828', '#fbc02d', '#546e7a'];
 const SHIRTS = ['#e53935', '#1e88e5', '#43a047', '#fdd835', '#8e24aa', '#fb8c00', '#00897b', '#3949ab'];
@@ -16,15 +18,18 @@ export class World {
     this.nid = 1;
     this.listeners = [];
     this.done = false;
-    this.holdUntil = 3.5;
+    this.manual = !!opts.manual;
+    this.input = opts.input || inputState();
+    this.practice = this.manual ? new PracticeScore(e => this.emit('practice',e)) : null;
+    this.holdUntil = this.manual ? 0 : 3.5;
     this.lastLim = null;
     this.lastWait = null;
     this.cool = {};
     this.stats = { waits: 0, stops: 0, overSpeed: 0, time: 0, events: {} };
     for (const h of model.hazards) { h.rolled = h.announced = false; h.closedUntil = 0; h.nextCross = 0; }
     for (const t of model.turns) t.rolled = t.announced = false;
-    this.ego = this.mkVeh('ego', 0, { color: '#1565c0', driver: true });
-    this.ego.blink = -1;
+    this.ego = this.mkVeh('ego', Math.min(3,model.total/4), { color: '#1565c0', driver: true });
+    this.ego.blink = this.manual ? 0 : -1;
     this.tOnc = 2; this.tFwd = 3; this.tBehind = 8;
     const n = [0, 2, 4, 7][opts.density];
     for (let k = 0; k < n; k++) {
@@ -41,7 +46,7 @@ export class World {
       id: this.nid++, lane, d, v: o.v || 0, a: 0, len: o.len || 4.3 + Math.random() * 0.5, wid: 1.82,
       color: o.color || pick(COLORS), driver: o.driver ?? true, shirt: pick(SHIRTS),
       aggr: o.aggr || 0.92 + Math.random() * 0.12, cleared: new Set(), wait: 0, blink: 0,
-      lat: lane === 'onc' ? -1.7 : 1.7, despawnAt: o.despawnAt ?? Infinity, kind: 'car', brake: false,
+      lat: laneCenter(this.m.segAt(d),lane === 'onc'), despawnAt: o.despawnAt ?? Infinity, kind: 'car', brake: false,
     };
     this.vehicles.push(v);
     return v;
@@ -159,28 +164,39 @@ export class World {
 
   // --------------- spawning ---------------
   spawnCross(h, armBrg, opts = {}) {
-    const J = h.j ? h.j.p : move(h.p, h.inBrg, 6);
-    const sp = opts.v || 7.5 + Math.random() * 2.5;
-    const d0 = opts.eta ? clamp(sp * opts.eta, 25, 90) : 48;
-    const start = local(move(J, armBrg, d0), armBrg + 180, 0, 1.6);
-    this.agents.push({ id: this.nid++, kind: 'car', hz: h.id, p0: start, brg: (armBrg + 180) % 360, s: 0, L: d0 + 50, v: sp,
-      passS: d0 + 5, delay: 0, len: 4.4, wid: 1.82, color: pick(COLORS), shirt: pick(SHIRTS), driver: true });
+    // Spawn only on mapped junction arms; never create phantom cross streets.
+    const arms=h.j?.side || [];
+    const arm=arms.filter(a=>a.inflow&&a.path?.length>1).sort((a,b)=>Math.abs(angDiff(armBrg,a.brg))-Math.abs(angDiff(armBrg,b.brg)))[0];
+    if(!arm||Math.abs(angDiff(armBrg,arm.brg))>30)return;
+    const incoming=new Line(arm.path);
+    const sp=opts.v||7.5+Math.random()*2.5;
+    const d0=Math.min(incoming.total, opts.eta?clamp(sp*opts.eta,15,65):45);
+    if(d0<10)return;
+    const inPoints=incoming.slice(0,d0).reverse();
+    const m=this.m,j=h.j;
+    const out=arms.filter(a=>a!==arm&&a.path?.length>1).sort((a,b)=>Math.abs(angDiff(arm.brg+180,a.brg))-Math.abs(angDiff(arm.brg+180,b.brg)))[0];
+    const after=out?new Line(out.path).slice(0,40):m.line.slice(j.dist,Math.min(m.total,j.dist+35));
+    const points=[...inPoints,...after.slice(1)];
+    const path=new Line(points);
+    if(path.total<d0+5)return;
+    this.agents.push({ id:this.nid++,kind:'car',hz:h.id,path,s:0,L:path.total,v:sp,
+      passS:Math.min(path.total,d0+6),delay:0,len:4.4,wid:1.82,color:pick(COLORS),shirt:pick(SHIRTS),driver:true });
   }
   spawnPed(h, eta = 6) {
     const side = Math.random() < 0.5 ? 1 : -1;
-    const start = local(h.p, h.inBrg, 0, side * 6.5);
-    this.agents.push({ id: this.nid++, kind: 'ped', hz: h.id, p0: start, brg: (h.inBrg - side * 90 + 360) % 360, s: 0, L: 13,
-      v: 1.2 + Math.random() * 0.4, passS: 12, delay: Math.max(0.5, eta - 5), color: pick(SHIRTS) });
+    const at=this.m.line.at(h.dist), width=(this.m.segAt(h.dist).width||6)+2;
+    const start = local(at.p, at.brg, 0, side * width/2);
+    this.agents.push({ id: this.nid++, kind: 'ped', hz: h.id, p0: start, brg: (at.brg - side * 90 + 360) % 360, s: 0, L: width,
+      v: 1.2 + Math.random() * 0.4, passS: width-.5, delay: Math.max(0.5, eta - 5), color: pick(SHIRTS) });
   }
   spawnBike(t) {
-    const T = t.p;
-    const start = local(T, t.inBrg, -42, 2.7);
-    this.agents.push({ id: this.nid++, kind: 'bike', hz: t.id, p0: start, brg: t.inBrg, s: 0, L: 80, v: 5.2 + Math.random(),
-      passS: 46, delay: 0, color: pick(SHIRTS) });
+    const d0=Math.max(0,t.dist-42), d1=Math.min(this.m.total,t.dist+10), end=t.dist-d0;
+    this.agents.push({id:this.nid++,kind:'bike',hz:t.id,routeStart:d0,s:0,L:d1-d0,v:5.2+Math.random(),passS:end+3,delay:0,color:pick(SHIRTS)});
   }
 
   spawnLogic(dt) {
     const e = this.ego, m = this.m, dens = this.opts.density;
+    if(dens===0)return;
     for (const h of m.hazards) {
       const g = h.stopDist - e.d;
       if (g > 85) break;
@@ -257,8 +273,31 @@ export class World {
     fwd.forEach((v, i) => ctl.set(v, this.ctrlFwd(v, fwd[i + 1])));
     onc.forEach((v, i) => ctl.set(v, this.ctrlOnc(v, onc[i + 1])));
 
+    let manualPrev = e.d, steering = {lane:false,edge:false};
     for (const v of this.vehicles) {
       const c = ctl.get(v), prev = v.d;
+      if(v===e && this.manual){
+        if(this.input.cruise&&!this.input.brake){
+          steering=driverStep(v,{...this.input,throttle:c.tv>v.v+.4,brake:false},dt,m.segAt(v.d));
+          v.v=Math.min(v.v,Math.max(0,c.tv));
+          if(c.stopAt<Infinity&&v.d+v.v*dt>c.stopAt&&v.d<=c.stopAt){v.d=c.stopAt;v.v=0;}
+        }else steering=driverStep(v,this.input,dt,m.segAt(v.d));
+        const leader=fwd[fwd.indexOf(v)+1];
+        const maxD=leader ? leader.d-leader.len/2-v.len/2-1.6 : Infinity;
+        let next=v.d+v.v*dt;
+        if(next>maxD){
+          if(v.v>1.5)this.practice.penalty('gap-'+leader.id,'Emergency assist: unsafe following distance',10);
+          next=Math.max(v.d,maxD);v.v=0;v.brake=true;v.a=-6.5;
+        }
+        const end=m.total-v.len/2;
+        if(next>=end){
+          if(v.v>2)this.practice.penalty('arrival','Brake before reaching the destination',5);
+          next=Math.max(v.d,end);v.v=0;v.brake=true;
+        }
+        v.d=next;
+        v.reason=c.reason==='arrive'&&m.total-v.d>15?null:c.reason;v.why=c.rh;
+        continue;
+      }
       const a = clamp(2.2 * (c.tv - v.v), -6.5, v.v < 3 ? 2.3 : 1.6);
       v.a = a;
       v.v = Math.max(0, v.v + a * dt);
@@ -271,8 +310,8 @@ export class World {
       }
       v.brake = a < -0.6 || (v.v < 0.05 && c.tv < 0.1);
       v.reason = c.reason; v.why = c.rh;
-      const sg = m.segAt(v.d), half = sg.rank >= 3 ? 1.75 : 1.45;
-      const lat = v.lane === 'onc' ? -half : sg.oneway ? 0.4 : half;
+      const sg = m.segAt(v.d);
+      const lat = laneCenter(sg,v.lane === 'onc');
       v.lat += clamp(lat - v.lat, -1.2 * dt, 1.2 * dt);
     }
     for (const a of this.agents) { if (a.delay > 0) a.delay -= dt; else a.s += a.v * dt; }
@@ -281,6 +320,7 @@ export class World {
       ? v.d < v.despawnAt && v.d < m.total - 3 && v.d > e.d - 220
       : v.d > 2 && v.d > e.d - 90 && !m.oneway(v.d)));
 
+    if(this.manual)this.practice.monitor(this,manualPrev,dt,steering);
     this.egoLogic();
   }
 
@@ -295,7 +335,7 @@ export class World {
       if (g < 55 && g > -8) { if (tr.dir === 'left' || tr.dir === 'uturn') blink = -1; else if (tr.dir === 'right') blink = 1; }
     }
     for (const x of m.rbExits) { const g = x - e.d; if (g < 28 && g > -5) blink = 1; }
-    e.blink = blink;
+    if (!this.manual) e.blink = blink;
 
     // announcements
     for (const h of m.hazards) {
@@ -314,7 +354,7 @@ export class World {
 
     const lim = m.limitAt(e.d);
     if (lim !== this.lastLim) { if (this.lastLim !== null) this.emit('limit', { lim, prev: this.lastLim, living: m.segAt(e.d).living }); this.lastLim = lim; }
-    if (e.v * 3.6 > lim + 3) this.stats.overSpeed++;
+    if (e.v * 3.6 > lim + 3) this.stats.overSpeed += this.dt;
 
     // waiting / going
     const waiting = e.v < 0.25 && e.reason && e.reason !== 'start' && e.reason !== 'arrive' && e.reason !== 'follow';
@@ -335,15 +375,17 @@ export class World {
       this.cool.follow = t + 35;
       this.emit('follow', {});
     }
-    if (t >= this.holdUntil && !this.cool.start) { this.cool.start = 1; this.emit('depart', {}); }
-    if (e.d >= m.total - e.len / 2 - 0.8 && e.v < 0.2) { this.done = true; this.emit('arrive', { stats: this.stats }); }
+    if (t >= this.holdUntil && (!this.manual || e.v>.5) && !this.cool.start) { this.cool.start = 1; this.emit('depart', {}); }
+    if (e.d >= m.total - e.len / 2 - 0.8 && e.v < 0.2) { this.done = true; this.emit('arrive', { stats: { ...this.stats, practice: this.practice ? { points: this.practice.points, passed: this.practice.passed, violations: this.practice.violations } : null } }); }
   }
 
   // position/heading of anything for rendering
   pose(v) {
-    const at = this.m.line.at(v.d);
-    const h = v.lane === 'onc' ? (at.brg + 180) % 360 : at.brg;
-    return { p: local(at.p, at.brg, 0, v.lat), h };
+    return routePose(this.m.line,v.d,v.lat,v.lane === 'onc');
   }
-  agentPose(a) { return { p: move(a.p0, a.brg, a.s), h: a.brg }; }
+  agentPose(a) {
+    if(a.path)return routePose(a.path,a.s,1.35);
+    if(a.routeStart!==undefined){const d=a.routeStart+a.s;return routePose(this.m.line,d,Math.max(0,(this.m.segAt(d).width||6)/2-.5));}
+    return { p: move(a.p0, a.brg, a.s), h: a.brg };
+  }
 }

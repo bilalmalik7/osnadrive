@@ -2,6 +2,7 @@
 import { box, local, move, hav, lerpAng, D2R, clamp } from './geo.js';
 import { SIGNS, speedSign, TITLES } from './content.js';
 import { Scene3D } from './three3d.js';
+import { roadSurface, laneCenter } from './road.js';
 
 const STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 const M_PER_PX0 = lat => 40075016.7 * Math.cos(lat * D2R) / 512; // metres per px at zoom 0
@@ -23,29 +24,25 @@ export class Renderer {
     this.markers = [];
     this.lightEls = [];
     this.camBrg = 0;
+    this.forceSimple=false;
     this.s3d = new Scene3D(this.map);
     this.ready = new Promise(res => this.map.on('load', () => { this.setup(); res(); }));
     this.ready3d = this.ready.then(() => this.s3d.load()).then(() => {
       this.map.addLayer(this.s3d.layer());
-      if (this.model) this.setRoute(this.model);
+      if (this.model) {
+        this.s3d.setRoute(this.model);
+        this.s3d.placeProps(this.model.line.at(this.model.total / 2).p);
+        for (const m of this.markers) m.mk.remove();
+        this.markers = []; this.lightEls = [];
+        // Fallback vehicle stays available until the first successful 3D frame.
+      }
     }).catch(err => { console.warn('3D models unavailable, using simple shapes', err); this.s3d.ready = false; });
   }
 
   setup() {
     const map = this.map, style = map.getStyle();
-    // roads at true width so the first-person view looks right
-    const W = ['match', ['get', 'class'], 'motorway', 15, 'trunk', 13, 'primary', 12, 'secondary', 11, 'tertiary', 10,
-      'minor', 7.5, 'service', 4.5, 'track', 3, 7];
-    for (const l of style.layers) {
-      if (l.type !== 'line' || l['source-layer'] !== 'transportation') continue;
-      if (/path|rail|ferry|pier|aerial|cable|transit|track|oneway|area/.test(l.id)) continue;
-      const casing = /casing|outline/.test(l.id);
-      try { map.setPaintProperty(l.id, 'line-width', metric(casing ? ['+', W, 3.2] : W)); } catch { /* keep style default */ }
-      // close up: asphalt roads with light stone kerbs/pavement instead of map colours
-      const orig = map.getPaintProperty(l.id, 'line-color');
-      const o = typeof orig === 'string' ? orig : casing ? '#cfcdc9' : '#ffffff';
-      try { map.setPaintProperty(l.id, 'line-color', ['interpolate', ['linear'], ['zoom'], 15.5, o, 17, casing ? '#c1beb5' : '#535861']); } catch { /* keep */ }
-    }
+    // Keep the basemap intact for city overview. The detailed practice
+    // corridor below uses metric geographic polygons instead of pixel offsets.
     for (const l of style.layers) {
       if (l.type === 'symbol') {
         // labels and POI icons float unrealistically in the street-level views
@@ -72,26 +69,38 @@ export class Renderer {
     } catch { /* older engines */ }
     map.on('zoomend', () => this.declutter());
     const firstSymbol = style.layers.find(l => l.type === 'symbol')?.id;
+    this.baseBuildings=map.getStyle().layers.filter(l=>l.type==='fill-extrusion').map(l=>({id:l.id,opacity:l.paint?.['fill-extrusion-opacity']??1}));
     const empty = { type: 'FeatureCollection', features: [] };
+    map.addSource('practice-curbs', {type:'geojson', data:empty});
+    map.addSource('practice-roads', {type:'geojson', data:empty});
+    // Real-coordinate ribbons at driving zoom only; curb and road are separate
+    // layers so intersections join without internal outlines.
+    map.addLayer({id:'practice-curbs',type:'fill',source:'practice-curbs',minzoom:16.5,
+      paint:{'fill-color':'#b7b6ac','fill-opacity':['interpolate',['linear'],['zoom'],16.5,0,18,1]}});
+    map.addLayer({id:'practice-roads',type:'fill',source:'practice-roads',minzoom:16.5,
+      paint:{'fill-color':'#555b61','fill-opacity':['interpolate',['linear'],['zoom'],16.5,0,18,1]}});
     map.addSource('route', { type: 'geojson', data: empty });
     map.addSource('lane', { type: 'geojson', data: empty });
     map.addSource('veh', { type: 'geojson', data: empty });
     map.addLayer({ id: 'route-casing', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: { 'line-color': '#0b635c', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 6, 16, 10], 'line-opacity': ['interpolate', ['linear'], ['zoom'], 16, 0.85, 18, 0] } }, firstSymbol);
+      paint: { 'line-color': '#0b635c', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 6, 16, 10], 'line-opacity': ['interpolate', ['linear'], ['zoom'], 16, 0.85, 18, 0] } });
     map.addLayer({ id: 'route-line', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: { 'line-color': '#30d8b5', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 3.5, 16, 6], 'line-opacity': ['interpolate', ['linear'], ['zoom'], 16, 1, 18, 0] } }, firstSymbol);
+      paint: { 'line-color': '#30d8b5', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 3.5, 16, 6], 'line-opacity': ['interpolate', ['linear'], ['zoom'], 16, 1, 18, 0.65] } });
     map.addLayer({ id: 'lane-band', type: 'line', source: 'lane', minzoom: 16, layout: { 'line-join': 'round' },
-      paint: { 'line-color': '#30d8b5', 'line-opacity': ['interpolate', ['linear'], ['zoom'], 16, 0.35, 19, 0.14], 'line-width': metric(2.6), 'line-offset': metric(['get', 'off']) } }, firstSymbol);
+      paint: { 'line-color': '#30d8b5', 'line-opacity': ['interpolate', ['linear'], ['zoom'], 16, 0.24, 18, 0], 'line-width': metric(2.6), 'line-offset': metric(['get', 'off']) } });
     map.addSource('marks', { type: 'geojson', data: empty });
     map.addSource('marklines', { type: 'geojson', data: empty });
     map.addLayer({ id: 'bike-lane', type: 'line', source: 'marklines', minzoom: 15, filter: ['==', ['get', 'k'], 'bike'],
-      paint: { 'line-color': '#b5503a', 'line-opacity': 0.85, 'line-width': metric(['get', 'w']), 'line-offset': metric(['get', 'off']) } }, firstSymbol);
+      paint: { 'line-color': '#b5503a', 'line-opacity': 0.85, 'line-width': metric(['get', 'w']), 'line-offset': metric(['get', 'off']) } });
     map.addLayer({ id: 'mark-solid', type: 'line', source: 'marklines', minzoom: 16, filter: ['==', ['get', 'k'], 'solid'],
-      paint: { 'line-color': '#f4f4f0', 'line-width': metric(['get', 'w']), 'line-offset': metric(['get', 'off']) } }, firstSymbol);
+      paint: { 'line-color': '#f4f4f0', 'line-width': metric(['get', 'w']), 'line-offset': metric(['get', 'off']) } });
     map.addLayer({ id: 'mark-dash', type: 'line', source: 'marklines', minzoom: 16, filter: ['==', ['get', 'k'], 'dash'],
-      paint: { 'line-color': '#f4f4f0', 'line-width': metric(['get', 'w']), 'line-offset': metric(['get', 'off']), 'line-dasharray': [25, 50] } }, firstSymbol);
+      paint: { 'line-color': '#f4f4f0', 'line-width': metric(['get', 'w']), 'line-offset': metric(['get', 'off']), 'line-dasharray': [25, 50] } });
     map.addLayer({ id: 'mark-fill', type: 'fill', source: 'marks', minzoom: 16,
-      paint: { 'fill-color': ['coalesce', ['get', 'c'], '#f4f4f0'], 'fill-opacity': 0.95 } }, firstSymbol);
+      paint: { 'fill-color': ['coalesce', ['get', 'c'], '#f4f4f0'], 'fill-opacity': 0.95 } });
+    map.addSource('practice-buildings',{type:'geojson',data:empty});
+    map.addLayer({id:'practice-buildings',type:'fill-extrusion',source:'practice-buildings',minzoom:16.5,
+      paint:{'fill-extrusion-color':['get','color'],'fill-extrusion-height':['get','height'],'fill-extrusion-base':0,'fill-extrusion-opacity':1,'fill-extrusion-vertical-gradient':true}});
     map.addLayer({ id: 'veh-solid', type: 'fill-extrusion', source: 'veh', filter: ['==', ['get', 'g'], 0],
       paint: { 'fill-extrusion-color': ['get', 'c'], 'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-base': ['get', 'b'], 'fill-extrusion-opacity': 1 } });
     map.addLayer({ id: 'veh-glass', type: 'fill-extrusion', source: 'veh', filter: ['==', ['get', 'g'], 1],
@@ -102,7 +111,7 @@ export class Renderer {
     for (const m of this.markers) m.mk.remove();
     this.markers = []; this.lightEls = [];
     const empty = { type: 'FeatureCollection', features: [] };
-    for (const s of ['route', 'lane', 'veh', 'marks', 'marklines']) this.map.getSource(s)?.setData(empty);
+    for (const s of ['route', 'lane', 'veh', 'marks', 'marklines', 'practice-roads', 'practice-curbs', 'practice-buildings']) this.map.getSource(s)?.setData(empty);
     if (this.s3d.ready && this.s3d.scene) this.s3d.clearProps();
   }
 
@@ -110,14 +119,18 @@ export class Renderer {
     this.clearRoute();
     this.model = model;
     const line = model.line;
+    const roads = roadSurface(model);
+    this.map.getSource('practice-roads').setData(roads.surface);
+    this.map.getSource('practice-curbs').setData(roads.curb);
+    this.setScenery(model.buildings||[]);
     this.map.getSource('route').setData({ type: 'Feature', geometry: { type: 'LineString', coordinates: model.coords.map(c => [c[1], c[0]]) } });
     // lane band split into one-way / two-way runs
     const feats = [];
     let start = 0;
     for (let i = 1; i <= model.seg.length; i++) {
-      if (i < model.seg.length && model.seg[i].oneway === model.seg[start].oneway) continue;
+      if (i < model.seg.length && laneCenter(model.seg[i]) === laneCenter(model.seg[start])) continue;
       const pts = model.coords.slice(start, i + 1).map(c => [c[1], c[0]]);
-      if (pts.length > 1) feats.push({ type: 'Feature', properties: { off: model.seg[start].oneway ? 0.4 : 1.7, two: model.seg[start].oneway ? 0 : 1 }, geometry: { type: 'LineString', coordinates: pts } });
+      if (pts.length > 1) feats.push({ type: 'Feature', properties: { off: laneCenter(model.seg[start]), two: model.seg[start].oneway ? 0 : 1 }, geometry: { type: 'LineString', coordinates: pts } });
       start = i;
     }
     this.map.getSource('lane').setData({ type: 'FeatureCollection', features: feats });
@@ -125,8 +138,8 @@ export class Renderer {
 
     const bb = new maplibregl.LngLatBounds();
     model.coords.forEach(c => bb.extend([c[1], c[0]]));
-    this.live = false;
-    this.map.fitBounds(bb, { padding: fitPad(), pitch: 40, duration: 1500 });
+    this.live = false;this.lastView=null;this.egoMarker?.remove();this.egoMarker=null;
+    this.map.fitBounds(bb, { padding: fitPad(), pitch: 40, duration: 500 });
 
     if (this.s3d.ready) {
       this.s3d.setRoute(model);
@@ -134,7 +147,7 @@ export class Renderer {
       return;
     }
     // fallback without 3D models: HTML signs and lights beside the road (right side)
-    const side = d => (model.oneway(d) ? 4.2 : 5.6);
+    const side = d => (model.segAt(d).width || 6) / 2 + 1.2;
     for (const h of model.hazards) {
       const at = line.at(h.stopDist), pos = local(at.p, at.brg, h.type === 'signal' ? 4 : 0, side(h.stopDist));
       let el;
@@ -169,11 +182,18 @@ export class Renderer {
     this.declutter();
   }
 
+  setScenery(buildings){
+    this.map.getSource('practice-buildings')?.setData({type:'FeatureCollection',features:buildings});
+    for(const b of this.baseBuildings||[]){
+      try { this.map.setPaintProperty(b.id,'fill-extrusion-opacity',buildings.length?['interpolate',['linear'],['zoom'],16.3,1,16.5,0]:b.opacity); } catch{}
+    }
+  }
+
   // painted road markings along the route, following German practice
   setMarkings(model) {
     const line = model.line, polys = [], lines = [];
     const two = d => !model.oneway(d);
-    const halfW = d => { const s = model.segAt(d); const w = parseFloat(s.tags.width); return w ? w / 2 : s.oneway ? Math.max(1, s.lanes || 1) * 1.6 : 3.3; };
+    const halfW = d => (model.segAt(d).width || 6) / 2;
     const rect = (d, x1, x2, y1, y2, c) => {
       const at = line.at(d);
       polys.push({ type: 'Feature', properties: c ? { c } : {}, geometry: { type: 'Polygon', coordinates: [box(at.p, at.brg, x1, x2, y1, y2)] } });
@@ -201,8 +221,8 @@ export class Renderer {
     };
     const L = (coords, props) => lines.push({ type: 'Feature', properties: props, geometry: { type: 'LineString', coordinates: coords } });
     // main roads have lane and edge lines; residential streets usually have none
-    for (const r of runs(s => (s.rank >= 3 && !s.rb ? (s.oneway ? 'one' : 'two') + '|' + (parseFloat(s.tags.width) || 0) + '|' + (s.lanes || 0) : null))) {
-      const s = r.s, w = parseFloat(s.tags.width) / 2 || (s.oneway ? Math.max(1, s.lanes || 1) * 1.6 : 3.6);
+    for (const r of runs(s => (s.rank >= 3 && !s.rb && s.tags.lane_markings !== 'no' && (s.lanes >= 2 || s.tags.lane_markings === 'yes') ? (s.oneway ? 'one' : 'two') + '|' + (parseFloat(s.tags.width) || 0) + '|' + (s.lanes || 0) : null))) {
+      const s = r.s, w = (s.width || 6) / 2;
       if (r.k.startsWith('two')) L(r.coords, { k: 'dash', w: 0.12, off: 0 });
       L(r.coords, { k: 'solid', w: 0.15, off: w - 0.25 });
       L(r.coords, { k: 'solid', w: 0.15, off: -(w - 0.25) });
@@ -213,7 +233,7 @@ export class Renderer {
       return [t.cycleway, t['cycleway:both'], t['cycleway:' + right]].some(v => v === 'lane' || v === 'exclusive') ? 'bike' : null;
     };
     for (const r of runs(bike)) {
-      const w = parseFloat(r.s.tags.width) / 2 || (r.s.oneway ? 3.0 : 4.6);
+      const w = (r.s.width || 6) / 2;
       L(r.coords, { k: 'bike', w: 1.5, off: w - 0.9 });
       L(r.coords, { k: 'solid', w: 0.2, off: w - 1.7 });
     }
@@ -234,23 +254,47 @@ export class Renderer {
   }
 
   // ---------------- per frame ----------------
-  frame(world, cam, dt, blinkOn) {
+  frame(world, cam, dt, blinkOn, simDt = dt) {
     this.live = true;
     const map = this.map, e = world.ego;
     const feats = [];
     const ep = world.pose(e);
+    // Follow the car first, even if decorative 3D model code throws or loads slowly.
+    if(cam!=='free')this.camera(cam,ep.p,ep.h,dt);
+    if(this.lastView!==cam){
+      this.lastView=cam;
+      const flat=cam==='top'||(cam==='chase'&&world.m.limited);
+      // Low-detail map tiles can contain oversized extrusions that hide the road.
+      for(const b of this.baseBuildings||[]) try{map.setLayoutProperty(b.id,'visibility',flat?'none':'visible');}catch{}
+      try{map.setLayoutProperty('practice-buildings','visibility',cam==='top'?'none':'visible');}catch{}
+    }
+    for(const v of world.vehicles){const ps=world.pose(v);v.rh=v.rh===undefined?ps.h:lerpAng(v.rh,ps.h,Math.min(1,dt*7));}
+    const simple=this.forceSimple||!this.s3d.ready||this.s3d.failed;
+    if(!simple){
+      try{
+        this.s3d.sync(world,cam,simDt,blinkOn);
+        if(this.hadFallback){map.getSource('veh').setData({type:'FeatureCollection',features:[]});this.hadFallback=false;}
+        this.egoMarker?.remove();this.egoMarker=null;
+        return;
+      }catch(err){
+        console.warn('3D render unavailable; switching to road-focused rendering',err);
+        this.forceSimple=true;try{if(map.getLayer('three-scene'))map.removeLayer('three-scene');}catch{}
+      }
+    }
+    this.hadFallback=true;
+    if(!this.egoMarker){
+      const el=document.createElement('div');el.className='ego-marker';el.textContent='▲';
+      this.egoMarker=new maplibregl.Marker({element:el,rotationAlignment:'map',pitchAlignment:'viewport'}).setLngLat([ep.p[1],ep.p[0]]).addTo(map);
+    }
+    this.egoMarker.setLngLat([ep.p[1],ep.p[0]]).setRotation(ep.h);this.egoMarker.getElement().style.display=cam==='driver'?'none':'';
     e.rh = e.rh === undefined ? ep.h : lerpAng(e.rh, ep.h, Math.min(1, dt * 7));
     for (const v of world.vehicles) {
       const ps = world.pose(v);
       v.rh = v.rh === undefined ? ps.h : lerpAng(v.rh, ps.h, Math.min(1, dt * 7));
-      if (this.s3d.ready || (v === e && cam === 'driver')) continue;
+      if (v === e && cam === 'driver') continue;
       carParts(feats, ps.p, v.rh, v, v.blink && blinkOn, v === e);
     }
-    if (this.s3d.ready) {
-      this.s3d.sync(world, cam, dt, blinkOn);
-      if (cam !== 'free') this.camera(cam, ep.p, e.rh, dt);
-      return;
-    }
+
     for (const a of world.agents) {
       const ps = world.agentPose(a);
       if (a.kind === 'car') carParts(feats, ps.p, ps.h, a, false, false);
@@ -278,18 +322,18 @@ export class Renderer {
         }
       }
     }
-    if (cam !== 'free') this.camera(cam, ep.p, e.rh, dt);
   }
 
   camera(mode, p, hdg, dt) {
     const map = this.map, H = map.getCanvas().clientHeight || 800;
     const cfg = {
-      driver: { pitch: 80, dist: 1.25 / Math.cos(80 * D2R), fwd: 0.3 },
-      chase: { pitch: 66, dist: 21, fwd: -13 },
-      drone: { pitch: 55, dist: 110, fwd: -74 },
+      driver: { pitch: 73, dist: 1.8 / Math.cos(73 * D2R), fwd: 0.3 },
+      chase: { pitch: 50, dist: 40, fwd: -30 },
+      drone: { pitch: 42, dist: 110, fwd: -58 },
       top: { pitch: 0, dist: 190, fwd: 0 },
     }[mode];
-    this.camBrg = lerpAng(this.camBrg, hdg, Math.min(1, dt * (mode === 'driver' ? 5 : 2.5)));
+    this.camBrg = this.lastCam !== mode ? hdg : lerpAng(this.camBrg, hdg, Math.min(1, dt * (mode === 'driver' ? 10 : 7)));
+    this.lastCam = mode;
     const horiz = cfg.dist * Math.sin(cfg.pitch * D2R);
     const camPos = move(p, hdg, cfg.fwd);
     const center = move(camPos, this.camBrg, horiz);
@@ -302,7 +346,8 @@ export class Renderer {
     if (!this.model) return;
     const bb = new maplibregl.LngLatBounds();
     this.model.coords.forEach(c => bb.extend([c[1], c[0]]));
-    this.live = false;
+    this.live = false;this.lastView=null;this.egoMarker?.remove();this.egoMarker=null;
+    for(const b of this.baseBuildings||[])try{this.map.setLayoutProperty(b.id,'visibility','visible');}catch{}
     this.map.fitBounds(bb, { padding: fitPad(), pitch: 45, duration: 1200 });
   }
 }

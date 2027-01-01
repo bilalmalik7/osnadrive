@@ -2,6 +2,8 @@
 // per-segment road info (limit, class, one-way), junctions, hazards, turns and a speed profile.
 import { hav, bearing, angDiff, Line, proj, clamp } from './geo.js';
 
+import { roadWidth } from './road.js';
+
 const RANK = {
   motorway: 7, motorway_link: 6, trunk: 6, trunk_link: 5, primary: 5, primary_link: 4,
   secondary: 4, secondary_link: 3, tertiary: 3, tertiary_link: 2, unclassified: 2,
@@ -36,10 +38,12 @@ function mkSeg(hit) {
   const hw = tags.highway || 'road';
   const fwd = hit ? hit.fwd : true;
   const limit = parseLimit(tags, fwd);
+  const width = roadWidth(tags);
+  const speedMapped = [tags.maxspeed, tags['maxspeed:forward'], tags['maxspeed:backward'], tags['zone:maxspeed'], tags['maxspeed:type'], tags['source:maxspeed']].some(v=>v && /\d|walk|living|none|rural|motorway/i.test(v));
   let vdrive = limit / 3.6 * 0.97;
   if (hw === 'service') vdrive = Math.min(vdrive, 20 / 3.6);
   return {
-    tags, hw, fwd, limit, vdrive,
+    tags, hw, fwd, limit, vdrive, width: width.metres, measuredWidth: width.measured, speedMapped, matched: !!hit,
     rank: RANK[hw] ?? 2,
     name: tags.name || tags.ref || '',
     oneway: ['yes', '1', '-1'].includes(tags.oneway) || tags.junction === 'roundabout' || tags.junction === 'circular' || hw.startsWith('motorway'),
@@ -66,6 +70,21 @@ function nearestWay(ways, a, b) {
   return hit;
 }
 
+export function buildingFeatures(elements) {
+  const buildings=[];
+  for(const e of elements){
+    if(e.type!=='way'||!e.geometry||!e.tags?.building||e.geometry.length<4)continue;
+    const ring=e.geometry.map(p=>[p.lon,p.lat]);
+    const first=ring[0],last=ring.at(-1);
+    if(first[0]!==last[0]||first[1]!==last[1]||ring.flat().some(x=>!Number.isFinite(x)))continue;
+    const explicit=parseFloat(e.tags.height), levels=parseFloat(e.tags['building:levels']);
+    const height=clamp(Number.isFinite(explicit)&&explicit>1?explicit:Number.isFinite(levels)&&levels>0?levels*3.1:8.5,2.5,100);
+    const color=['#c9b8a5','#c1bbb0','#d3c8b8','#b9ac9c','#c9c4bb','#b7a08a'][Math.abs(Number(e.id)||0)%6];
+    buildings.push({type:'Feature',geometry:{type:'Polygon',coordinates:[ring]},properties:{height,color,estimated:!(explicit>1)&&!(levels>0)}});
+  }
+  return buildings;
+}
+
 export function buildModel(routeJson, osm, rng = Math.random) {
   const r = routeJson.routes[0];
   const coords = r.geometry.coordinates.map(c => [c[1], c[0]]);
@@ -74,9 +93,9 @@ export function buildModel(routeJson, osm, rng = Math.random) {
   let ids = r.legs[0].annotation && r.legs[0].annotation.nodes;
   if (!ids || ids.length !== N) ids = null;
 
-  const ways = [], tagged = new Map();
+  const ways = [], buildings = buildingFeatures(osm.elements), tagged = new Map();
   for (const e of osm.elements) {
-    if (e.type === 'way' && e.geometry && e.tags) ways.push(e);
+    if (e.type === 'way' && e.geometry && e.tags?.highway && e.nodes) ways.push(e);
     else if (e.type === 'node' && e.tags) tagged.set(e.id, e);
   }
   const pair = new Map(), nodeWays = new Map();
@@ -124,17 +143,27 @@ export function buildModel(routeJson, osm, rng = Math.random) {
         }
       }
     }
-    if (hit) matched++; else hit = nearestWay(ways, coords[i], coords[i + 1]);
+    if (!hit) hit = nearestWay(ways, coords[i], coords[i + 1]);
+    if (hit) matched++;
     seg.push(mkSeg(hit));
   }
   if (!seg.length) seg.push(mkSeg(null));
-  // remove speed-limit flicker shorter than 25 m
-  for (let i = 1; i < seg.length; i++) {
-    if (seg[i].limit === seg[i - 1].limit) continue;
-    let j = i, len = 0;
-    while (j < seg.length && seg[j].limit === seg[i].limit) { len += cum[j + 1] - cum[j]; j++; }
-    if (len < 25 && j < seg.length) for (let k = i; k < j; k++) { seg[k].limit = seg[i - 1].limit; seg[k].vdrive = Math.min(seg[k].vdrive, seg[k].limit / 3.6 * 0.97); }
+  // OSRM step names and roundabout metadata remain available even if Overpass is offline.
+  let stepStart=0;
+  const steps=r.legs[0].steps||[];
+  for(const step of steps){
+    const stepEnd=stepStart+(Number(step.distance)||0);
+    for(let i=0;i<seg.length;i++){
+      const d=(cum[i]+cum[i+1])/2;
+      if(d<stepStart||d>=stepEnd||seg[i].matched)continue;
+      seg[i].name=step.name||step.ref||'';
+      if(/roundabout|rotary/.test(step.maneuver?.type||'')){
+        seg[i].oneway=true;seg[i].rb=true;seg[i].width=4;
+      }
+    }
+    stepStart=stepEnd;
   }
+  // Retain short mapped speed restrictions rather than smoothing them away.
   const segAt = d => seg[Math.min(line.idx(d), seg.length - 1)];
 
   // ---- junctions (need OSM node ids of the route)
@@ -161,7 +190,12 @@ export function buildModel(routeJson, osm, rng = Math.random) {
           if (Math.abs(angDiff(brg, backBrg)) < 20 || Math.abs(angDiff(brg, outBrg)) < 20) continue;
           const outward = nb === k + 1; // travel along way direction leaves the junction
           const inflow = !((ow === 'yes' || ow === '1') && outward) && !(ow === '-1' && !outward);
-          side.push({ brg, rank: rk, inflow, name: w.tags.name || '' });
+          const path = [p]; let length=0;
+          for(let index=nb;index>=0&&index<w.geometry.length&&length<85;index+=outward?1:-1){
+            const q=[w.geometry[index].lat,w.geometry[index].lon];
+            length+=hav(path.at(-1),q);path.push(q);
+          }
+          side.push({ brg, rank: rk, inflow, name: w.tags.name || '', path });
         }
       }
       if (!side.length) continue;
@@ -353,18 +387,18 @@ export function buildModel(routeJson, osm, rng = Math.random) {
   const limitSigns = [];
   let last = null;
   for (let i = 0; i < seg.length; i++) {
-    if (seg[i].limit !== last) {
+    if (seg[i].speedMapped && seg[i].limit !== last) {
       const z = [seg[i].tags['zone:maxspeed'], seg[i].tags['maxspeed:type'], seg[i].tags['source:maxspeed']].join(' ');
       limitSigns.push({ dist: cum[i], limit: seg[i].limit, living: seg[i].living, zone: seg[i].limit === 30 && /zone/i.test(z) });
       last = seg[i].limit;
-    }
+    } else if(!seg[i].speedMapped) last=null;
   }
 
   // priority-road signs: first unsigned junction where we are on the bigger road
   const prioritySigns = [];
   let lastPrio = -1e9;
   for (const j of junctions) {
-    if (j.controlled || j.signed || j.maxSide >= j.egoRank || j.egoRank < 3) continue;
+    if (j.controlled || j.signed || seg[Math.max(0,j.i-1)].tags.priority_road !== 'designated') continue;
     if (j.dist - lastPrio > 400) prioritySigns.push({ dist: Math.max(8, j.dist - 25) });
     lastPrio = j.dist;
   }
@@ -373,8 +407,9 @@ export function buildModel(routeJson, osm, rng = Math.random) {
   const parked = parkedCars({ seg, cum, total: line.total, hazards: hz, turns, junctions }, rng);
 
   return {
-    line, coords, seg, hazards: hz, turns, junctions, rbExits, limitSigns, prioritySigns, trees, parked,
-    total: line.total, duration: r.duration, matched: ids ? matched / (N - 1) : 0,
+    line, coords, seg, roadWays: ways, buildings, hazards: hz, turns, junctions, rbExits, limitSigns, prioritySigns, trees, parked,
+    total: line.total, duration: r.duration, matched: matched / Math.max(1, N - 1),
+    measured: seg.filter(s=>s.measuredWidth).length / Math.max(1,seg.length),
     segAt, profileAt,
     limitAt: d => segAt(d).limit,
     oneway: d => segAt(d).oneway,
@@ -404,10 +439,10 @@ export function parkedCars(m, rng = Math.random) {
       const s = segAtD(d);
       const wside = (side === 1) === s.fwd ? 'right' : 'left';
       let ok = sideParking(s.tags, wside);
-      if (ok === null) ok = s.rank <= 2 && !s.living && s.hw !== 'service' && !s.rb && rng() < (s.oneway && side === -1 ? 0.25 : 0.5);
+      if (ok === null) ok = false;
       if (ok && !blocked(d)) {
         const perp = ok === 'perp';
-        out.push({ d, side, perp, lat: side * ((s.oneway ? 3.0 : 3.9) + (perp ? 1.6 : 0)) });
+        out.push({ d, side, perp, lat: side * ((s.width || 6) / 2 + (perp ? 2.2 : 1.05)) });
         d += (perp ? 2.6 : 5.3) + rng() * 2.2;
         if (rng() < 0.18) d += 6 + rng() * 14;
       } else d += 3;
