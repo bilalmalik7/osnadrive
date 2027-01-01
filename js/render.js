@@ -1,0 +1,368 @@
+// MapLibre 3D rendering: map style, road widths to scale, route, 3D vehicles, signs, lights, camera.
+import { box, local, move, hav, lerpAng, D2R, clamp } from './geo.js';
+import { SIGNS, speedSign, TITLES } from './content.js';
+import { Scene3D } from './three3d.js';
+
+const STYLE = 'https://tiles.openfreemap.org/styles/liberty';
+const M_PER_PX0 = lat => 40075016.7 * Math.cos(lat * D2R) / 512; // metres per px at zoom 0
+const metric = (m, lat = 52.27) => ['interpolate', ['exponential', 2], ['zoom'],
+  10, 0.6, 15, ['*', m, 2 ** 15 / M_PER_PX0(lat)], 24, ['*', m, 2 ** 24 / M_PER_PX0(lat)]];
+
+const fitPad = () => (innerWidth < 900 ? { top: 60, bottom: 140, left: 30, right: 30 } : { top: 80, bottom: 140, left: 420, right: 80 });
+const SKIN = ['#f1c27d', '#e0ac69', '#c68642', '#8d5524', '#ffdbac'];
+
+export class Renderer {
+  constructor(el) {
+    this.map = new maplibregl.Map({
+      container: el, style: STYLE, center: [8.0472, 52.2760], zoom: 13.6, pitch: 45, bearing: -15,
+      maxPitch: 85, maxZoom: 24, antialias: true, attributionControl: { compact: true },
+    });
+    this.map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
+    this.markers = [];
+    this.lightEls = [];
+    this.camBrg = 0;
+    this.s3d = new Scene3D(this.map);
+    this.ready = new Promise(res => this.map.on('load', () => { this.setup(); res(); }));
+    this.ready3d = this.ready.then(() => this.s3d.load()).then(() => {
+      this.map.addLayer(this.s3d.layer());
+      if (this.model) this.setRoute(this.model);
+    }).catch(err => { console.warn('3D models unavailable, using simple shapes', err); this.s3d.ready = false; });
+  }
+
+  setup() {
+    const map = this.map, style = map.getStyle();
+    // roads at true width so the first-person view looks right
+    const W = ['match', ['get', 'class'], 'motorway', 15, 'trunk', 13, 'primary', 12, 'secondary', 11, 'tertiary', 10,
+      'minor', 7.5, 'service', 4.5, 'track', 3, 7];
+    for (const l of style.layers) {
+      if (l.type !== 'line' || l['source-layer'] !== 'transportation') continue;
+      if (/path|rail|ferry|pier|aerial|cable|transit|track|oneway|area/.test(l.id)) continue;
+      const casing = /casing|outline/.test(l.id);
+      try { map.setPaintProperty(l.id, 'line-width', metric(casing ? ['+', W, 3.2] : W)); } catch { /* keep style default */ }
+      // close up: asphalt roads with light stone kerbs/pavement instead of map colours
+      const orig = map.getPaintProperty(l.id, 'line-color');
+      const o = typeof orig === 'string' ? orig : casing ? '#cfcdc9' : '#ffffff';
+      try { map.setPaintProperty(l.id, 'line-color', ['interpolate', ['linear'], ['zoom'], 15.5, o, 17, casing ? '#b8b4ad' : '#595d63']); } catch { /* keep */ }
+    }
+    for (const l of style.layers) {
+      if (l.type === 'symbol') {
+        // labels and POI icons float unrealistically in the street-level views
+        try { map.setPaintProperty(l.id, 'text-opacity', ['interpolate', ['linear'], ['zoom'], 17.5, 1, 18.5, 0]); } catch { /* */ }
+        try { map.setPaintProperty(l.id, 'icon-opacity', ['interpolate', ['linear'], ['zoom'], 17.5, 1, 18.5, 0]); } catch { /* */ }
+      }
+      if (l.type === 'fill-extrusion') {
+        try {
+          map.setPaintProperty(l.id, 'fill-extrusion-color', ['match', ['%', ['round', ['*', ['coalesce', ['get', 'render_height'], 10], 3.7]], 6],
+            0, '#d8cdbd', 1, '#c4ad95', 2, '#e4ded4', 3, '#b88a6e', 4, '#d0c4ae', '#cfc9c0']);
+          map.setPaintProperty(l.id, 'fill-extrusion-vertical-gradient', true);
+          map.setPaintProperty(l.id, 'fill-extrusion-opacity', 0.96);
+        } catch { /* */ }
+      }
+    }
+    if (!style.layers.some(l => l.type === 'fill-extrusion')) {
+      map.addLayer({ id: 'bld3d', type: 'fill-extrusion', source: 'openmaptiles', 'source-layer': 'building', minzoom: 14,
+        paint: { 'fill-extrusion-color': '#e7e1d8', 'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 8],
+          'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0], 'fill-extrusion-opacity': 0.9 } });
+    }
+    try {
+      map.setSky({ 'sky-color': '#7fb7ea', 'horizon-color': '#dcebf7', 'fog-color': '#e8eef4', 'sky-horizon-blend': 0.6,
+        'horizon-fog-blend': 0.7, 'fog-ground-blend': 0.85, 'atmosphere-blend': 0.6 });
+    } catch { /* older engines */ }
+    map.on('zoomend', () => this.declutter());
+    const firstSymbol = style.layers.find(l => l.type === 'symbol')?.id;
+    const empty = { type: 'FeatureCollection', features: [] };
+    map.addSource('route', { type: 'geojson', data: empty });
+    map.addSource('lane', { type: 'geojson', data: empty });
+    map.addSource('veh', { type: 'geojson', data: empty });
+    map.addLayer({ id: 'route-casing', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': '#0b3d91', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 6, 16, 10], 'line-opacity': ['interpolate', ['linear'], ['zoom'], 16, 0.85, 18, 0] } }, firstSymbol);
+    map.addLayer({ id: 'route-line', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': '#3d8bff', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 3.5, 16, 6], 'line-opacity': ['interpolate', ['linear'], ['zoom'], 16, 1, 18, 0] } }, firstSymbol);
+    map.addLayer({ id: 'lane-band', type: 'line', source: 'lane', minzoom: 16, layout: { 'line-join': 'round' },
+      paint: { 'line-color': '#3d8bff', 'line-opacity': ['interpolate', ['linear'], ['zoom'], 16, 0.35, 19, 0.14], 'line-width': metric(2.6), 'line-offset': metric(['get', 'off']) } }, firstSymbol);
+    map.addSource('marks', { type: 'geojson', data: empty });
+    map.addSource('marklines', { type: 'geojson', data: empty });
+    map.addLayer({ id: 'bike-lane', type: 'line', source: 'marklines', minzoom: 15, filter: ['==', ['get', 'k'], 'bike'],
+      paint: { 'line-color': '#b5503a', 'line-opacity': 0.85, 'line-width': metric(['get', 'w']), 'line-offset': metric(['get', 'off']) } }, firstSymbol);
+    map.addLayer({ id: 'mark-solid', type: 'line', source: 'marklines', minzoom: 16, filter: ['==', ['get', 'k'], 'solid'],
+      paint: { 'line-color': '#f4f4f0', 'line-width': metric(['get', 'w']), 'line-offset': metric(['get', 'off']) } }, firstSymbol);
+    map.addLayer({ id: 'mark-dash', type: 'line', source: 'marklines', minzoom: 16, filter: ['==', ['get', 'k'], 'dash'],
+      paint: { 'line-color': '#f4f4f0', 'line-width': metric(['get', 'w']), 'line-offset': metric(['get', 'off']), 'line-dasharray': [25, 50] } }, firstSymbol);
+    map.addLayer({ id: 'mark-fill', type: 'fill', source: 'marks', minzoom: 16,
+      paint: { 'fill-color': ['coalesce', ['get', 'c'], '#f4f4f0'], 'fill-opacity': 0.95 } }, firstSymbol);
+    map.addLayer({ id: 'veh-solid', type: 'fill-extrusion', source: 'veh', filter: ['==', ['get', 'g'], 0],
+      paint: { 'fill-extrusion-color': ['get', 'c'], 'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-base': ['get', 'b'], 'fill-extrusion-opacity': 1 } });
+    map.addLayer({ id: 'veh-glass', type: 'fill-extrusion', source: 'veh', filter: ['==', ['get', 'g'], 1],
+      paint: { 'fill-extrusion-color': ['get', 'c'], 'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-base': ['get', 'b'], 'fill-extrusion-opacity': 0.45 } });
+  }
+
+  clearRoute() {
+    for (const m of this.markers) m.mk.remove();
+    this.markers = []; this.lightEls = [];
+    const empty = { type: 'FeatureCollection', features: [] };
+    for (const s of ['route', 'lane', 'veh', 'marks', 'marklines']) this.map.getSource(s)?.setData(empty);
+    if (this.s3d.ready && this.s3d.scene) this.s3d.clearProps();
+  }
+
+  setRoute(model) {
+    this.clearRoute();
+    this.model = model;
+    const line = model.line;
+    this.map.getSource('route').setData({ type: 'Feature', geometry: { type: 'LineString', coordinates: model.coords.map(c => [c[1], c[0]]) } });
+    // lane band split into one-way / two-way runs
+    const feats = [];
+    let start = 0;
+    for (let i = 1; i <= model.seg.length; i++) {
+      if (i < model.seg.length && model.seg[i].oneway === model.seg[start].oneway) continue;
+      const pts = model.coords.slice(start, i + 1).map(c => [c[1], c[0]]);
+      if (pts.length > 1) feats.push({ type: 'Feature', properties: { off: model.seg[start].oneway ? 0.4 : 1.7, two: model.seg[start].oneway ? 0 : 1 }, geometry: { type: 'LineString', coordinates: pts } });
+      start = i;
+    }
+    this.map.getSource('lane').setData({ type: 'FeatureCollection', features: feats });
+    this.setMarkings(model);
+
+    const bb = new maplibregl.LngLatBounds();
+    model.coords.forEach(c => bb.extend([c[1], c[0]]));
+    this.live = false;
+    this.map.fitBounds(bb, { padding: fitPad(), pitch: 40, duration: 1500 });
+
+    if (this.s3d.ready) {
+      this.s3d.setRoute(model);
+      this.s3d.placeProps(line.at(line.total / 2).p);
+      return;
+    }
+    // fallback without 3D models: HTML signs and lights beside the road (right side)
+    const side = d => (model.oneway(d) ? 4.2 : 5.6);
+    for (const h of model.hazards) {
+      const at = line.at(h.stopDist), pos = local(at.p, at.brg, h.type === 'signal' ? 4 : 0, side(h.stopDist));
+      let el;
+      if (h.type === 'signal' || h.type === 'pedsignal') {
+        el = document.createElement('div');
+        el.className = 'tl';
+        el.innerHTML = '<div class="tl-box"><i class="r"></i><i class="y"></i><i class="g"></i></div><div class="pole"></div>';
+        this.lightEls.push({ h, el, state: '' });
+      } else if (h.type === 'rail') {
+        el = document.createElement('div');
+        el.className = 'sign rail';
+        el.innerHTML = `<div class="face">${SIGNS.rail}</div><div class="rail-lamp"></div><div class="pole"></div>`;
+        this.lightEls.push({ h, el, rail: true, state: '' });
+      } else {
+        const svg = SIGNS[h.type];
+        if (!svg) continue;
+        el = document.createElement('div');
+        el.className = 'sign';
+        el.innerHTML = `<div class="face">${svg}</div><div class="pole"></div>`;
+      }
+      el.title = TITLES[h.type] || '';
+      this.addMarker(el, pos, h.stopDist);
+    }
+    for (const s of model.limitSigns) {
+      const d = Math.max(3, s.dist), at = line.at(d);
+      const el = document.createElement('div');
+      el.className = 'sign';
+      el.innerHTML = `<div class="face">${speedSign(s.limit, s.living)}</div><div class="pole"></div>`;
+      el.title = s.living ? 'Play street' : `Speed limit ${s.limit}`;
+      this.addMarker(el, local(at.p, at.brg, 0, side(d) + 0.6), d);
+    }
+    this.declutter();
+  }
+
+  // painted road markings along the route, following German practice
+  setMarkings(model) {
+    const line = model.line, polys = [], lines = [];
+    const two = d => !model.oneway(d);
+    const halfW = d => { const s = model.segAt(d); const w = parseFloat(s.tags.width); return w ? w / 2 : s.oneway ? Math.max(1, s.lanes || 1) * 1.6 : 3.3; };
+    const rect = (d, x1, x2, y1, y2, c) => {
+      const at = line.at(d);
+      polys.push({ type: 'Feature', properties: c ? { c } : {}, geometry: { type: 'Polygon', coordinates: [box(at.p, at.brg, x1, x2, y1, y2)] } });
+    };
+    for (const h of model.hazards) {
+      const w = halfW(h.stopDist), y1 = two(h.stopDist) ? 0.15 : -w + 0.2, y2 = w - 0.2;
+      if (h.type === 'signal' || h.type === 'pedsignal' || h.type === 'stop') rect(h.stopDist, -0.5, 0, y1, y2);
+      if (h.type === 'give_way' && !h.inferred) for (let y = y1; y < y2 - 0.3; y += 0.75) rect(h.stopDist, -0.5, 0, y, y + 0.5);
+      if (h.type === 'zebra') for (let y = -w + 0.3; y < w - 0.3; y += 1.0) rect(h.dist, -2, 2, y, y + 0.5);
+      if (h.type === 'pedsignal' || (h.type === 'signal' && !h.j)) {
+        for (const x of [h.stopDist + 2, h.stopDist + 6]) for (let y = -w + 0.2; y < w - 0.2; y += 1.0) rect(x, -0.25, 0.25, y, y + 0.5);
+      }
+    }
+    // long markings in runs of equal road type
+    const runs = key => {
+      const out = [];
+      let start = 0;
+      for (let i = 1; i <= model.seg.length; i++) {
+        if (i < model.seg.length && key(model.seg[i]) === key(model.seg[start])) continue;
+        const k = key(model.seg[start]);
+        if (k) out.push({ k, coords: model.coords.slice(start, i + 1).map(c => [c[1], c[0]]), s: model.seg[start] });
+        start = i;
+      }
+      return out;
+    };
+    const L = (coords, props) => lines.push({ type: 'Feature', properties: props, geometry: { type: 'LineString', coordinates: coords } });
+    // main roads have lane and edge lines; residential streets usually have none
+    for (const r of runs(s => (s.rank >= 3 && !s.rb ? (s.oneway ? 'one' : 'two') + '|' + (parseFloat(s.tags.width) || 0) + '|' + (s.lanes || 0) : null))) {
+      const s = r.s, w = parseFloat(s.tags.width) / 2 || (s.oneway ? Math.max(1, s.lanes || 1) * 1.6 : 3.6);
+      if (r.k.startsWith('two')) L(r.coords, { k: 'dash', w: 0.12, off: 0 });
+      L(r.coords, { k: 'solid', w: 0.15, off: w - 0.25 });
+      L(r.coords, { k: 'solid', w: 0.15, off: -(w - 0.25) });
+    }
+    // painted bike lanes on the right
+    const bike = s => {
+      const t = s.tags, right = s.fwd ? 'right' : 'left';
+      return [t.cycleway, t['cycleway:both'], t['cycleway:' + right]].some(v => v === 'lane' || v === 'exclusive') ? 'bike' : null;
+    };
+    for (const r of runs(bike)) {
+      const w = parseFloat(r.s.tags.width) / 2 || (r.s.oneway ? 3.0 : 4.6);
+      L(r.coords, { k: 'bike', w: 1.5, off: w - 0.9 });
+      L(r.coords, { k: 'solid', w: 0.2, off: w - 1.7 });
+    }
+    this.map.getSource('marks').setData({ type: 'FeatureCollection', features: polys });
+    this.map.getSource('marklines').setData({ type: 'FeatureCollection', features: lines });
+  }
+
+  declutter() {
+    if (this.live) return;
+    const show = this.map.getZoom() >= 15;
+    for (const m of this.markers) { m.el.style.display = show ? '' : 'none'; m.el.style.setProperty('--s', 1); }
+  }
+
+  addMarker(el, pos, dist) {
+    const mk = new maplibregl.Marker({ element: el, anchor: 'bottom', pitchAlignment: 'viewport', rotationAlignment: 'viewport' })
+      .setLngLat([pos[1], pos[0]]).addTo(this.map);
+    this.markers.push({ mk, el, dist, pos });
+  }
+
+  // ---------------- per frame ----------------
+  frame(world, cam, dt, blinkOn) {
+    this.live = true;
+    const map = this.map, e = world.ego;
+    const feats = [];
+    const ep = world.pose(e);
+    e.rh = e.rh === undefined ? ep.h : lerpAng(e.rh, ep.h, Math.min(1, dt * 7));
+    for (const v of world.vehicles) {
+      const ps = world.pose(v);
+      v.rh = v.rh === undefined ? ps.h : lerpAng(v.rh, ps.h, Math.min(1, dt * 7));
+      if (this.s3d.ready || (v === e && cam === 'driver')) continue;
+      carParts(feats, ps.p, v.rh, v, v.blink && blinkOn, v === e);
+    }
+    if (this.s3d.ready) {
+      this.s3d.sync(world, cam, dt, blinkOn);
+      if (cam !== 'free') this.camera(cam, ep.p, e.rh, dt);
+      return;
+    }
+    for (const a of world.agents) {
+      const ps = world.agentPose(a);
+      if (a.kind === 'car') carParts(feats, ps.p, ps.h, a, false, false);
+      else if (a.kind === 'bike') bikeParts(feats, ps.p, ps.h, a);
+      else pedParts(feats, ps.p, ps.h, a, a.delay <= 0 ? world.t : 0);
+    }
+    map.getSource('veh').setData({ type: 'FeatureCollection', features: feats });
+
+    // lights
+    for (const L of this.lightEls) {
+      const st = L.rail ? (world.t < L.h.closedUntil ? (blinkOn ? 'on' : 'off') : 'none') : world.sig(L.h);
+      if (st !== L.state) { L.el.dataset.state = st; L.state = st; }
+    }
+    // marker scale by distance, hide far / passed ones
+    if (!this._mt || world.t - this._mt > 0.15) {
+      this._mt = world.t;
+      const close = cam === 'driver' || cam === 'chase';
+      for (const m of this.markers) {
+        const g = m.dist - e.d;
+        const show = !close || (g > -6 && g < 260);
+        m.el.style.display = show ? '' : 'none';
+        if (show) {
+          const dd = Math.max(4, hav(ep.p, m.pos));
+          m.el.style.setProperty('--s', close ? clamp(45 / dd, 0.35, 1.5).toFixed(2) : 1);
+        }
+      }
+    }
+    if (cam !== 'free') this.camera(cam, ep.p, e.rh, dt);
+  }
+
+  camera(mode, p, hdg, dt) {
+    const map = this.map, H = map.getCanvas().clientHeight || 800;
+    const cfg = {
+      driver: { pitch: 80, dist: 1.25 / Math.cos(80 * D2R), fwd: 0.3 },
+      chase: { pitch: 66, dist: 21, fwd: -13 },
+      drone: { pitch: 55, dist: 110, fwd: -74 },
+      top: { pitch: 0, dist: 190, fwd: 0 },
+    }[mode];
+    this.camBrg = lerpAng(this.camBrg, hdg, Math.min(1, dt * (mode === 'driver' ? 5 : 2.5)));
+    const horiz = cfg.dist * Math.sin(cfg.pitch * D2R);
+    const camPos = move(p, hdg, cfg.fwd);
+    const center = move(camPos, this.camBrg, horiz);
+    const mpp = cfg.dist / (1.5 * H);
+    const zoom = clamp(Math.log2(M_PER_PX0(p[0]) / mpp), 3, 24);
+    map.jumpTo({ center: [center[1], center[0]], zoom, pitch: cfg.pitch, bearing: this.camBrg });
+  }
+
+  overview() {
+    if (!this.model) return;
+    const bb = new maplibregl.LngLatBounds();
+    this.model.coords.forEach(c => bb.extend([c[1], c[0]]));
+    this.live = false;
+    this.map.fitBounds(bb, { padding: fitPad(), pitch: 45, duration: 1200 });
+  }
+}
+
+// ---------------- 3D models from extruded boxes ----------------
+function add(f, p, h, x1, x2, y1, y2, b, t, c, g = 0) {
+  f.push({ type: 'Feature', properties: { b, h: t, c, g }, geometry: { type: 'Polygon', coordinates: [box(p, h, x1, x2, y1, y2)] } });
+}
+
+function carParts(f, p, h, v, blink, isEgo) {
+  const L = v.len || 4.4, W = v.wid || 1.82, hl = L / 2, hw = W / 2;
+  const body = v.color;
+  for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
+    const x = sx * L * 0.31;
+    add(f, p, h, x - 0.33, x + 0.33, sy > 0 ? hw - 0.26 : -hw - 0.02, sy > 0 ? hw + 0.02 : -hw + 0.26, 0, 0.62, '#151515');
+  }
+  add(f, p, h, -hl, hl, -hw, hw, 0.3, 0.8, body);                              // lower body
+  add(f, p, h, -hl + 0.1, hl - 0.95, -hw + 0.04, hw - 0.04, 0.8, 0.98, body);    // belt line
+  add(f, p, h, hl - 0.95, hl - 0.05, -hw + 0.08, hw - 0.08, 0.8, 0.9, body);     // bonnet
+  add(f, p, h, -hl + 0.55, hl - 1.35, -hw + 0.13, hw - 0.13, 0.98, 1.44, '#8fb8d8', 1); // glass cabin
+  if (isEgo) {
+    add(f, p, h, -hl + 0.7, hl - 1.5, -hw + 0.18, hw - 0.18, 1.44, 1.5, '#2a3b4d', 1);   // panoramic roof
+    add(f, p, h, -hl + 0.05, -hl + 0.6, -0.35, 0.35, 0.98, 1.02, '#ffffff');          // L-plate style stripe
+  } else {
+    add(f, p, h, -hl + 0.7, hl - 1.5, -hw + 0.18, hw - 0.18, 1.44, 1.5, body);
+  }
+  if (v.driver) {
+    const y = -W * 0.22, x = 0.05;
+    add(f, p, h, x - 0.38, x - 0.05, y - 0.22, y + 0.22, 0.6, 1.18, v.shirt || '#e53935');   // torso
+    add(f, p, h, x - 0.3, x - 0.08, y - 0.11, y + 0.11, 1.2, 1.42, isEgo ? '#c68642' : SKIN[(v.id || 0) % SKIN.length]); // head
+    add(f, p, h, x + 0.25, x + 0.33, y - 0.19, y + 0.19, 0.95, 1.12, '#1a1a1a');        // steering wheel
+    add(f, p, h, x - 0.05, x + 0.27, y - 0.2, y - 0.12, 0.95, 1.03, v.shirt || '#e53935'); // arms
+    add(f, p, h, x - 0.05, x + 0.27, y + 0.12, y + 0.2, 0.95, 1.03, v.shirt || '#e53935');
+  }
+  for (const s of [-1, 1]) {
+    const y1 = s * (hw - 0.55), y2 = s * (hw - 0.12);
+    add(f, p, h, hl - 0.05, hl + 0.03, Math.min(y1, y2), Math.max(y1, y2), 0.56, 0.72, '#fffbe6');             // headlights
+    add(f, p, h, -hl - 0.03, -hl + 0.05, Math.min(y1, y2), Math.max(y1, y2), 0.6, 0.8, v.brake ? '#ff1a1a' : '#7a0f0f'); // tail lights
+    add(f, p, h, hl - 1.5, hl - 1.32, s > 0 ? hw : -hw - 0.2, s > 0 ? hw + 0.2 : -hw, 0.95, 1.1, body);           // mirrors
+  }
+  if (blink) {
+    const s = v.blink;
+    const yA = s * (hw - 0.1), yB = s * (hw + 0.03);
+    add(f, p, h, hl - 0.25, hl + 0.05, Math.min(yA, yB), Math.max(yA, yB), 0.55, 0.75, '#ffb300');
+    add(f, p, h, -hl - 0.05, -hl + 0.25, Math.min(yA, yB), Math.max(yA, yB), 0.6, 0.8, '#ffb300');
+    add(f, p, h, hl - 1.5, hl - 1.32, s > 0 ? hw + 0.2 : -hw - 0.24, s > 0 ? hw + 0.24 : -hw - 0.2, 0.98, 1.08, '#ffb300');
+  }
+}
+
+function bikeParts(f, p, h, a) {
+  add(f, p, h, -0.85, -0.45, -0.03, 0.03, 0, 0.68, '#111');
+  add(f, p, h, 0.45, 0.85, -0.03, 0.03, 0, 0.68, '#111');
+  add(f, p, h, -0.6, 0.6, -0.04, 0.04, 0.45, 0.8, '#455a64');
+  add(f, p, h, -0.35, 0.05, -0.18, 0.18, 0.9, 1.5, a.color);
+  add(f, p, h, -0.2, 0.05, -0.11, 0.11, 1.52, 1.76, '#f1c27d');
+  add(f, p, h, -0.23, 0.08, -0.13, 0.13, 1.74, 1.82, '#ff6f00');
+}
+
+function pedParts(f, p, h, a, t) {
+  const step = Math.sin(t * 7) * 0.18;
+  add(f, p, h, -0.08 + step, 0.08 + step, -0.17, -0.03, 0, 0.85, '#263238');
+  add(f, p, h, -0.08 - step, 0.08 - step, 0.03, 0.17, 0, 0.85, '#263238');
+  add(f, p, h, -0.12, 0.12, -0.22, 0.22, 0.85, 1.45, a.color);
+  add(f, p, h, -0.1, 0.1, -0.1, 0.1, 1.5, 1.74, '#e0ac69');
+}

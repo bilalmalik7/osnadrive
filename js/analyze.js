@@ -1,0 +1,417 @@
+// Turns an OSRM route + OSM corridor data into a driving model:
+// per-segment road info (limit, class, one-way), junctions, hazards, turns and a speed profile.
+import { hav, bearing, angDiff, Line, proj, clamp } from './geo.js';
+
+const RANK = {
+  motorway: 7, motorway_link: 6, trunk: 6, trunk_link: 5, primary: 5, primary_link: 4,
+  secondary: 4, secondary_link: 3, tertiary: 3, tertiary_link: 2, unclassified: 2,
+  residential: 2, road: 2, living_street: 1, service: 0,
+};
+
+export function parseLimit(tags, fwd) {
+  const hw = tags.highway || '';
+  const num = s => {
+    if (!s) return null;
+    if (/walk/i.test(s)) return 7;
+    if (/none/i.test(s)) return 130;
+    const m = String(s).match(/\d+/);
+    if (!m) return null;
+    return /mph/.test(s) ? Math.round(+m[0] * 1.609) : +m[0];
+  };
+  const v = num(tags[fwd ? 'maxspeed:forward' : 'maxspeed:backward']) || num(tags.maxspeed);
+  if (v) return v;
+  const z = [tags['zone:maxspeed'], tags['maxspeed:type'], tags['source:maxspeed'], tags['zone:traffic']].filter(Boolean).join(' ');
+  if (/30/.test(z)) return 30;
+  if (/20/.test(z)) return 20;
+  if (/walk|living/.test(z)) return 7;
+  if (/rural/.test(z)) return 100;
+  if (/motorway/.test(z)) return 130;
+  if (hw === 'living_street') return 7;
+  if (hw.startsWith('motorway')) return 130;
+  return 50;
+}
+
+function mkSeg(hit) {
+  const tags = hit ? hit.w.tags : {};
+  const hw = tags.highway || 'road';
+  const fwd = hit ? hit.fwd : true;
+  const limit = parseLimit(tags, fwd);
+  let vdrive = limit / 3.6 * 0.97;
+  if (hw === 'service') vdrive = Math.min(vdrive, 20 / 3.6);
+  return {
+    tags, hw, fwd, limit, vdrive,
+    rank: RANK[hw] ?? 2,
+    name: tags.name || tags.ref || '',
+    oneway: ['yes', '1', '-1'].includes(tags.oneway) || tags.junction === 'roundabout' || tags.junction === 'circular' || hw.startsWith('motorway'),
+    rb: tags.junction === 'roundabout' || tags.junction === 'circular',
+    living: hw === 'living_street',
+    lanes: +tags.lanes || 0,
+  };
+}
+
+function nearestWay(ways, a, b) {
+  const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], brg = bearing(a, b);
+  let best = 8, hit = null;
+  for (const w of ways) {
+    const g = w.geometry;
+    for (let k = 1; k < g.length; k++) {
+      const pa = [g[k - 1].lat, g[k - 1].lon], pb = [g[k].lat, g[k].lon];
+      const r = proj(mid, pa, pb);
+      if (r.d >= best) continue;
+      const dd = Math.abs(angDiff(brg, bearing(pa, pb)));
+      if (dd > 35 && dd < 145) continue;
+      best = r.d; hit = { w, fwd: dd < 90 };
+    }
+  }
+  return hit;
+}
+
+export function buildModel(routeJson, osm, rng = Math.random) {
+  const r = routeJson.routes[0];
+  const coords = r.geometry.coordinates.map(c => [c[1], c[0]]);
+  const line = new Line(coords);
+  const N = coords.length, cum = line.cum;
+  let ids = r.legs[0].annotation && r.legs[0].annotation.nodes;
+  if (!ids || ids.length !== N) ids = null;
+
+  const ways = [], tagged = new Map();
+  for (const e of osm.elements) {
+    if (e.type === 'way' && e.geometry && e.tags) ways.push(e);
+    else if (e.type === 'node' && e.tags) tagged.set(e.id, e);
+  }
+  const pair = new Map(), nodeWays = new Map();
+  for (const w of ways) {
+    w.nodes.forEach((n, k) => {
+      if (!nodeWays.has(n)) nodeWays.set(n, []);
+      nodeWays.get(n).push({ w, k });
+      if (k) {
+        pair.set(w.nodes[k - 1] + ',' + n, { w, fwd: true });
+        pair.set(n + ',' + w.nodes[k - 1], { w, fwd: false });
+      }
+    });
+  }
+
+  // OSRM prints ids with 10 significant digits: ids >= 1e10 arrive rounded. Repair them from the OSM data.
+  if (ids) {
+    const pos = new Map();
+    for (const w of ways) w.nodes.forEach((n, k) => pos.set(n, [w.geometry[k].lat, w.geometry[k].lon]));
+    ids = ids.map((id, i) => {
+      if (id < 1e10 || pos.has(id)) return id;
+      let best = id, bd = 3;
+      for (let c = id - 10; c <= id + 10; c++) {
+        const q = pos.get(c);
+        if (q) { const dd = hav(q, coords[i]); if (dd < bd) { bd = dd; best = c; } }
+      }
+      return best;
+    });
+  }
+
+  // ---- segments
+  const seg = [];
+  let matched = 0;
+  for (let i = 0; i < N - 1; i++) {
+    let hit = null;
+    if (ids) {
+      const a = ids[i], b = ids[i + 1];
+      if (a === b && seg.length) { seg.push(seg[seg.length - 1]); matched++; continue; }
+      hit = pair.get(a + ',' + b);
+      if (!hit) {
+        // nodes on the same way but not adjacent (OSM data newer than the router's)
+        const wb = nodeWays.get(b) || [];
+        for (const x of nodeWays.get(a) || []) {
+          const y = wb.find(o => o.w === x.w);
+          if (y) { hit = { w: x.w, fwd: y.k > x.k }; break; }
+        }
+      }
+    }
+    if (hit) matched++; else hit = nearestWay(ways, coords[i], coords[i + 1]);
+    seg.push(mkSeg(hit));
+  }
+  if (!seg.length) seg.push(mkSeg(null));
+  // remove speed-limit flicker shorter than 25 m
+  for (let i = 1; i < seg.length; i++) {
+    if (seg[i].limit === seg[i - 1].limit) continue;
+    let j = i, len = 0;
+    while (j < seg.length && seg[j].limit === seg[i].limit) { len += cum[j + 1] - cum[j]; j++; }
+    if (len < 25 && j < seg.length) for (let k = i; k < j; k++) { seg[k].limit = seg[i - 1].limit; seg[k].vdrive = Math.min(seg[k].vdrive, seg[k].limit / 3.6 * 0.97); }
+  }
+  const segAt = d => seg[Math.min(line.idx(d), seg.length - 1)];
+
+  // ---- junctions (need OSM node ids of the route)
+  const junctions = [];
+  if (ids) {
+    for (let i = 1; i < N - 1; i++) {
+      if (ids[i] === ids[i - 1]) continue;
+      const list = nodeWays.get(ids[i]);
+      if (!list || list.length < 1) continue;
+      const p = coords[i];
+      const backBrg = bearing(p, line.at(Math.max(0, cum[i] - 8)).p), outBrg = bearing(p, line.at(cum[i] + 8).p);
+      const side = [];
+      for (const { w, k } of list) {
+        const rk = RANK[w.tags.highway];
+        if (rk === undefined || rk < 1) continue;
+        if (['private', 'no'].includes(w.tags.access)) continue;
+        const ow = w.tags.oneway;
+        for (const nb of [k - 1, k + 1]) {
+          if (nb < 0 || nb >= w.nodes.length) continue;
+          const nid = w.nodes[nb];
+          if (nid === ids[i - 1] || nid === ids[i + 1]) continue;
+          const g = w.geometry[nb];
+          const brg = bearing(p, [g.lat, g.lon]);
+          if (Math.abs(angDiff(brg, backBrg)) < 20 || Math.abs(angDiff(brg, outBrg)) < 20) continue;
+          const outward = nb === k + 1; // travel along way direction leaves the junction
+          const inflow = !((ow === 'yes' || ow === '1') && outward) && !(ow === '-1' && !outward);
+          side.push({ brg, rank: rk, inflow, name: w.tags.name || '' });
+        }
+      }
+      if (!side.length) continue;
+      const si = seg[i - 1], so = seg[Math.min(i, seg.length - 1)];
+      if (si.rb || so.rb) continue;
+      const inBrg = bearing(line.at(Math.max(0, cum[i] - 10)).p, p);
+      let rightArm = null;
+      for (const a of side) {
+        const rel = angDiff(inBrg, a.brg);
+        a.rel = rel;
+        if (rel > 25 && rel < 155 && a.inflow && (!rightArm || a.rank > rightArm.rank)) rightArm = a;
+      }
+      junctions.push({ i, dist: cum[i], p, inBrg, side, rightArm, maxSide: Math.max(...side.map(a => a.rank)), egoRank: si.rank });
+    }
+  }
+  const jIdx = new Map(junctions.map(j => [j.i, j]));
+  const jBetween = (a, b) => junctions.find(j => j.dist >= a && j.dist <= b);
+
+  // ---- hazards
+  let hid = 1;
+  const H = [];
+  const push = (type, dist, stopDist, extra = {}) => {
+    if (stopDist < 6 || dist > line.total - 4) return null;
+    const at = line.at(stopDist);
+    const h = { id: hid++, type, dist, stopDist, p: at.p, inBrg: at.brg, ...extra };
+    H.push(h);
+    return h;
+  };
+  const dirOk = (tags, i) => {
+    const d = tags['traffic_signals:direction'] || tags.direction;
+    if (d !== 'forward' && d !== 'backward') return true;
+    return (d === 'forward') === seg[Math.max(0, i - 1)].fwd;
+  };
+  const isZebra = t => t.crossing === 'zebra' || t.crossing_ref === 'zebra' || t['crossing:markings'] === 'zebra';
+
+  const onRoute = new Set();
+  if (ids) {
+    for (let i = 0; i < N; i++) {
+      const n = tagged.get(ids[i]);
+      if (!n) continue;
+      onRoute.add(n.id);
+      const t = n.tags, dist = cum[i], isJ = jIdx.has(i);
+      if (t.highway === 'traffic_signals') {
+        if (!dirOk(t, i)) continue;
+        const ahead = jBetween(dist - 1, dist + 45);
+        const behind = jBetween(dist - 30, dist - 1);
+        if (!ahead && behind && !t.crossing) continue; // belongs to the opposite direction
+        const ped = !!t.crossing && !ahead;
+        push(ped ? 'pedsignal' : 'signal', dist, isJ ? dist - 9 : dist - 1, { j: ahead });
+      } else if (t.highway === 'stop' || t.highway === 'give_way') {
+        if (!dirOk(t, i)) continue;
+        const ahead = jBetween(dist - 1, dist + 40);
+        if (!ahead) continue;
+        push(t.highway, dist, isJ ? dist - 6 : dist - 0.5, { j: ahead });
+        ahead.signed = true;
+      } else if (t.highway === 'crossing' || t.crossing) {
+        if (t.crossing === 'traffic_signals' || t['crossing:signals'] === 'yes') push('pedsignal', dist, dist - 3);
+        else if (isZebra(t)) push('zebra', dist, dist - 3.5);
+        else if (t.crossing !== 'no') push('crossing', dist, dist - 2);
+      } else if (t.railway === 'level_crossing' || t.railway === 'crossing') {
+        push('rail', dist, dist - 8);
+      } else if (t.highway === 'mini_roundabout') {
+        push('roundabout', dist, dist - 7, { mini: true });
+      }
+    }
+  }
+  // nodes not on the route line: cameras, bus stops (+ everything if node ids are unavailable)
+  for (const n of tagged.values()) {
+    if (onRoute.has(n.id)) continue;
+    const t = n.tags, p = [n.lat, n.lon];
+    if (t.highway === 'speed_camera') { const d = line.project(p, 25); if (d !== null) push('camera', d, d); }
+    else if (t.highway === 'bus_stop') { const d = line.project(p, 20); if (d !== null) push('bus', d, d - 5, { name: t.name }); }
+    else if (!ids) {
+      const d = line.project(p, 3);
+      if (d === null) continue;
+      if (t.highway === 'traffic_signals') push('signal', d, d - 1);
+      else if (t.highway === 'stop' || t.highway === 'give_way') push(t.highway, d, d - 0.5);
+      else if (isZebra(t)) push('zebra', d, d - 3.5);
+      else if (t.railway === 'level_crossing') push('rail', d, d - 8);
+    }
+  }
+
+  // roundabouts from way tags
+  const rbExits = [];
+  for (let i = 0; i < seg.length; i++) {
+    if (seg[i].rb && (i === 0 || !seg[i - 1].rb)) {
+      push('roundabout', cum[i], cum[i] - 2);
+      let k = i; while (k < seg.length && seg[k].rb) k++;
+      rbExits.push(cum[k]);
+    }
+  }
+
+  // merge signal clusters (several signal nodes for one junction)
+  H.sort((a, b) => a.stopDist - b.stopDist);
+  const out = [];
+  for (const h of H) {
+    const sig = h.type === 'signal' || h.type === 'pedsignal';
+    const dup = out.find(o => Math.abs(o.stopDist - h.stopDist) < (sig ? 35 : 20) &&
+      (o.type === h.type || (sig && (o.type === 'signal' || o.type === 'pedsignal'))));
+    if (dup) { if (h.type === 'signal') dup.type = 'signal'; continue; }
+    out.push(h);
+  }
+  // signals control nearby junctions; zebras/crossings next to signals are covered by the light
+  for (const h of out) {
+    if (h.type !== 'signal' && h.type !== 'pedsignal') continue;
+    const j = jBetween(h.stopDist - 5, h.stopDist + 40);
+    if (j) { j.controlled = true; h.j = h.j || j; }
+  }
+  const hz = out.filter(h => !(h.type === 'crossing' && out.some(o => o.type === 'signal' && Math.abs(o.stopDist - h.stopDist) < 20)));
+
+  // junction-derived rules (no sign/light in the data)
+  for (const j of junctions) {
+    if (j.controlled || j.signed || j.dist < 25 || j.dist > line.total - 20) continue;
+    const si = seg[j.i - 1], so = seg[Math.min(j.i, seg.length - 1)];
+    if (si.living && !so.living) { hz.push({ ...mkH(j, 'living_exit') }); continue; }
+    if (si.tags.priority_road === 'designated') continue;
+    if (j.maxSide > j.egoRank && j.maxSide >= 2 && j.side.some(a => a.rank === j.maxSide && a.inflow)) hz.push(mkH(j, 'give_way', { inferred: true }));
+    else if (j.egoRank <= 2 && j.maxSide <= 2 && j.rightArm) hz.push(mkH(j, 'rvl'));
+  }
+  function mkH(j, type, extra = {}) {
+    const sd = j.dist - 6, at = line.at(sd);
+    return { id: hid++, type, dist: j.dist, stopDist: sd, p: at.p, inBrg: at.brg, j, ...extra };
+  }
+  hz.sort((a, b) => a.stopDist - b.stopDist);
+  for (const h of hz) {
+    if (h.type === 'signal' || h.type === 'pedsignal') {
+      const ped = h.type === 'pedsignal';
+      const G = ped ? 20 + rng() * 15 : 14 + rng() * 10, R = ped ? 9 + rng() * 4 : 14 + rng() * 10;
+      h.sig = { G, Y: 3, R, RY: 1.5, off: rng() * (G + R + 4.5) };
+    }
+  }
+
+  // ---- turns from OSRM steps
+  const turns = [];
+  let acc = 0;
+  r.legs[0].steps.forEach((s, k) => {
+    const m = s.maneuver, d0 = acc;
+    acc += s.distance;
+    if (k === 0 || m.type === 'depart') return;
+    const loc = [m.location[1], m.location[0]];
+    let best = Infinity, bd = Math.min(d0, line.total);
+    for (let i = 0; i < N; i++) {
+      if (Math.abs(cum[i] - d0) > 150) continue;
+      const dd = hav(coords[i], loc);
+      if (dd < best) { best = dd; bd = cum[i]; }
+    }
+    const mod = m.modifier || '', type = m.type;
+    if (type === 'arrive') { turns.push({ id: 't' + k, type, dir: 'arrive', dist: line.total, name: s.name }); return; }
+    if (/exit (roundabout|rotary)/.test(type)) return;
+    const isRb = /roundabout|rotary/.test(type);
+    const dir = isRb ? 'roundabout' : /left/.test(mod) ? 'left' : /right/.test(mod) ? 'right' : mod === 'uturn' ? 'uturn' : 'straight';
+    if (dir === 'straight') return;
+    if (/slight/.test(mod) && /new name|continue|notification|merge/.test(type)) return;
+    const next = r.legs[0].steps[k] ;
+    turns.push({
+      id: 't' + k, type, mod, dir, dist: bd, exit: m.exit,
+      name: next.name || next.ref || '', p: line.at(bd).p,
+      inBrg: line.at(Math.max(0, bd - 12)).brg, sharp: /sharp/.test(mod), slight: /slight/.test(mod),
+    });
+  });
+
+  // ---- speed profile (m/s at each vertex): limit, curvature, turns; then a braking pass
+  const vmax = new Array(N);
+  for (let i = 0; i < N; i++) {
+    const a = seg[Math.max(0, i - 1)], b = seg[Math.min(i, seg.length - 1)];
+    let v = Math.min(a.vdrive, b.vdrive);
+    if (i > 0 && i < N - 1) {
+      const th = Math.abs(angDiff(line.brg[i - 1], line.brg[i])) * Math.PI / 180;
+      const L = Math.min(cum[i] - cum[i - 1], cum[i + 1] - cum[i], 18);
+      if (th > 0.06 && L > 0.5) v = Math.min(v, Math.max(3.3, Math.sqrt(2.3 * L / th)));
+    }
+    vmax[i] = v;
+  }
+  for (const t of turns) {
+    if (t.dir === 'arrive') continue;
+    const cap = t.dir === 'right' ? (t.slight ? 7 : 4.3) : t.dir === 'left' ? (t.slight ? 7.5 : 5.2) : t.dir === 'uturn' ? 2.5 : 5;
+    const i = line.idx(t.dist);
+    for (const k of [i, i + 1]) if (k < N) vmax[k] = Math.min(vmax[k], cap);
+  }
+  vmax[N - 1] = 0;
+  for (let i = N - 2; i >= 0; i--) vmax[i] = Math.min(vmax[i], Math.sqrt(vmax[i + 1] ** 2 + 2 * 1.4 * (cum[i + 1] - cum[i])));
+
+  const profileAt = d => {
+    const i = line.idx(d), seg2 = (cum[i + 1] - cum[i]) || 1, t = clamp((d - cum[i]) / seg2, 0, 1);
+    return vmax[i] + (vmax[Math.min(i + 1, N - 1)] - vmax[i]) * t;
+  };
+
+  // limit change signs (only where the limit actually changes)
+  const limitSigns = [];
+  let last = null;
+  for (let i = 0; i < seg.length; i++) {
+    if (seg[i].limit !== last) {
+      const z = [seg[i].tags['zone:maxspeed'], seg[i].tags['maxspeed:type'], seg[i].tags['source:maxspeed']].join(' ');
+      limitSigns.push({ dist: cum[i], limit: seg[i].limit, living: seg[i].living, zone: seg[i].limit === 30 && /zone/i.test(z) });
+      last = seg[i].limit;
+    }
+  }
+
+  // priority-road signs: first unsigned junction where we are on the bigger road
+  const prioritySigns = [];
+  let lastPrio = -1e9;
+  for (const j of junctions) {
+    if (j.controlled || j.signed || j.maxSide >= j.egoRank || j.egoRank < 3) continue;
+    if (j.dist - lastPrio > 400) prioritySigns.push({ dist: Math.max(8, j.dist - 25) });
+    lastPrio = j.dist;
+  }
+
+  const trees = [...tagged.values()].filter(n => n.tags.natural === 'tree').map(n => [n.lat, n.lon]);
+  const parked = parkedCars({ seg, cum, total: line.total, hazards: hz, turns, junctions }, rng);
+
+  return {
+    line, coords, seg, hazards: hz, turns, junctions, rbExits, limitSigns, prioritySigns, trees, parked,
+    total: line.total, duration: r.duration, matched: ids ? matched / (N - 1) : 0,
+    segAt, profileAt,
+    limitAt: d => segAt(d).limit,
+    oneway: d => segAt(d).oneway,
+    nameAt: d => segAt(d).name,
+  };
+}
+
+function sideParking(tags, side) {
+  const v = tags[`parking:${side}`] ?? tags['parking:both'] ?? tags[`parking:lane:${side}`] ?? tags['parking:lane:both'];
+  if (v === undefined) return null;
+  if (/^(no|no_parking|no_stopping|separate|fire_lane|yes)$/.test(v) && v !== 'yes') return false;
+  const o = tags[`parking:${side}:orientation`] ?? tags['parking:both:orientation'] ?? v;
+  return /perpendicular|diagonal/.test(o) ? 'perp' : true;
+}
+
+// Parked cars along the kerb: from OSM parking tags, or sparse on residential streets without tags.
+export function parkedCars(m, rng = Math.random) {
+  const out = [];
+  const near = (d, list, r) => list.some(x => Math.abs(x - d) < r);
+  const jd = m.junctions.map(j => j.dist), td = m.turns.map(t => t.dist);
+  const blocked = d => d < 30 || d > m.total - 25 || near(d, jd, 14) || near(d, td, 15) ||
+    m.hazards.some(h => Math.abs(h.dist - d) < (h.type === 'signal' || h.type === 'pedsignal' ? 30 : h.type === 'bus' ? 18 : 11));
+  const segAtD = d => { let lo = 0, hi = m.cum.length - 2; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (m.cum[mid] <= d) lo = mid; else hi = mid - 1; } return m.seg[Math.min(lo, m.seg.length - 1)]; };
+  for (const side of [1, -1]) {
+    let d = 20 + rng() * 10;
+    while (d < m.total) {
+      const s = segAtD(d);
+      const wside = (side === 1) === s.fwd ? 'right' : 'left';
+      let ok = sideParking(s.tags, wside);
+      if (ok === null) ok = s.rank <= 2 && !s.living && s.hw !== 'service' && !s.rb && rng() < (s.oneway && side === -1 ? 0.25 : 0.5);
+      if (ok && !blocked(d)) {
+        const perp = ok === 'perp';
+        out.push({ d, side, perp, lat: side * ((s.oneway ? 3.0 : 3.9) + (perp ? 1.6 : 0)) });
+        d += (perp ? 2.6 : 5.3) + rng() * 2.2;
+        if (rng() < 0.18) d += 6 + rng() * 14;
+      } else d += 3;
+    }
+  }
+  return out;
+}

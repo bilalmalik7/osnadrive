@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OsnaDrive · Learn to drive in Osnabrück</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.6.0/dist/maplibre-gl.css">
+<link rel="stylesheet" href="css/style.css">
+<script src="https://unpkg.com/maplibre-gl@5.6.0/dist/maplibre-gl.js" crossorigin="anonymous"></script>
+</head>
+<body>
+<div id="map"></div>
+
+<!-- first-person cockpit -->
+<div id="cockpit" class="hidden">
+  <svg viewBox="0 0 1600 420" preserveAspectRatio="xMidYMax slice">
+    <defs>
+      <linearGradient id="dashG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b2f36"/><stop offset="1" stop-color="#0d0f12"/></linearGradient>
+      <radialGradient id="gaugeG"><stop offset="0" stop-color="#1b2330"/><stop offset="1" stop-color="#05070a"/></radialGradient>
+    </defs>
+    <path d="M0 170 C 300 110, 1300 110, 1600 170 L1600 420 L0 420 Z" fill="url(#dashG)"/>
+    <path d="M0 170 C 300 110, 1300 110, 1600 170" stroke="#444a55" stroke-width="3" fill="none"/>
+    <g transform="translate(480 250)">
+      <circle r="88" fill="url(#gaugeG)" stroke="#59606b" stroke-width="4"/>
+      <path id="ckArc" d="" stroke="#3d8bff" stroke-width="9" fill="none" stroke-linecap="round"/>
+      <text id="ckSpeed" y="12" text-anchor="middle" fill="#fff" font-size="44" font-weight="700" font-family="Segoe UI">0</text>
+      <text y="42" text-anchor="middle" fill="#9aa3ad" font-size="16" font-family="Segoe UI">km/h</text>
+      <text id="ckL" x="-70" y="-60" fill="#2a2" font-size="34" opacity=".15">◀</text>
+      <text id="ckR" x="42" y="-60" fill="#2a2" font-size="34" opacity=".15">▶</text>
+    </g>
+    <g id="wheel" transform="translate(480 330)">
+      <circle r="165" fill="none" stroke="#15171b" stroke-width="34"/>
+      <circle r="165" fill="none" stroke="#2c3038" stroke-width="6"/>
+      <path d="M-160 10 L-45 25 L-30 70 L30 70 L45 25 L160 10" fill="none" stroke="#15171b" stroke-width="30" stroke-linejoin="round"/>
+      <circle r="38" fill="#1f2228" stroke="#3a3f48" stroke-width="3"/>
+      <text y="8" text-anchor="middle" fill="#8a93a0" font-size="18" font-family="Segoe UI" font-weight="700">OSNA</text>
+      <ellipse cx="-160" cy="-20" rx="30" ry="40" fill="#c68642"/>
+      <ellipse cx="160" cy="-20" rx="30" ry="40" fill="#c68642"/>
+    </g>
+    <rect x="1080" y="190" width="240" height="120" rx="14" fill="#0b0e13" stroke="#3a3f48" stroke-width="3"/>
+    <text id="ckNav" x="1200" y="245" text-anchor="middle" fill="#7fb7ff" font-size="42" font-family="Segoe UI">↑</text>
+    <text id="ckNavD" x="1200" y="290" text-anchor="middle" fill="#cfd6df" font-size="22" font-family="Segoe UI"></text>
+  </svg>
+  <div class="mirror"><span>rear-view mirror</span></div>
+</div>
+
+<!-- splash -->
+<div id="splash">
+  <div class="splash-card">
+    <div class="logo">🚗</div>
+    <h1>OsnaDrive</h1>
+    <p class="sub">Learn to drive in <b>Osnabrück</b>. Real streets, real signs, realistic traffic.</p>
+    <ul>
+      <li>🧭 Plan any route in Osnabrück, or pick a practice route</li>
+      <li>🎥 Watch from the driver's seat, the chase camera or the drone view</li>
+      <li>🧠 Hear what the driver thinks at every light, sign and turn</li>
+      <li>🚦 Traffic lights, right before left, zebra crossings, cyclists and oncoming cars</li>
+      <li>❓ Quiz mode: answer before the driver decides</li>
+    </ul>
+    <button id="btnStart" class="btn primary big">Start the lesson</button>
+    <div class="fine">Map © OpenStreetMap contributors · OpenFreeMap · Routing OSRM. This is for practice only: always follow the real signs and your driving instructor.</div>
+  </div>
+</div>
+
+<!-- planner -->
+<aside id="planner" class="glass">
+  <div class="brand"><span>🚗 OsnaDrive</span><button id="btnCollapse" class="icon" title="Collapse">⟨</button></div>
+  <div class="pbody">
+    <div class="field"><span class="dot a"></span><input id="inFrom" placeholder="From: address or place in Osnabrück" autocomplete="off"><div class="sugg" id="sgFrom"></div></div>
+    <div class="field"><span class="dot b"></span><input id="inTo" placeholder="To" autocomplete="off"><div class="sugg" id="sgTo"></div></div>
+    <div class="hint">Tip: or click the map. 1st click = start, 2nd = destination.</div>
+    <div class="label">Practice routes</div>
+    <div class="chips" id="presets"></div>
+    <button id="btnPlan" class="btn primary wide">Plan route</button>
+    <div id="summary"></div>
+    <div class="label">Settings</div>
+    <div class="row"><span>Traffic</span>
+      <div class="seg" id="density"><button data-v="0">Off</button><button data-v="1">Light</button><button data-v="2" class="on">Normal</button><button data-v="3">Busy</button></div></div>
+    <label class="row"><span>Quiz mode: answer before the driver acts</span><input type="checkbox" id="chkQuiz"></label>
+    <label class="row"><span>Read thoughts aloud</span><input type="checkbox" id="chkVoice"></label>
+    <button id="btnRules" class="btn wide">📖 German road rules</button>
+  </div>
+</aside>
+
+<!-- navigation card -->
+<div id="nav" class="glass hidden">
+  <div id="navArrow" class="arrow">↑</div>
+  <div><div id="navDist" class="ndist"></div><div id="navName" class="nname"></div></div>
+  <div id="navLight" class="tl hidden"><div class="tl-box"><i class="r"></i><i class="y"></i><i class="g"></i></div></div>
+</div>
+<div id="street" class="hidden"></div>
+
+<!-- dashboard -->
+<div id="dash" class="glass hidden">
+  <svg id="gauge" viewBox="0 0 200 130">
+    <path d="M20 110 A80 80 0 0 1 180 110" stroke="#2c3440" stroke-width="14" fill="none" stroke-linecap="round"/>
+    <path id="gArc" d="" stroke="#3d8bff" stroke-width="14" fill="none" stroke-linecap="round"/>
+    <line id="gLim" x1="0" y1="0" x2="0" y2="0" stroke="#ff3b30" stroke-width="4"/>
+    <text id="gSpeed" x="100" y="100" text-anchor="middle" font-size="40" font-weight="800" fill="#fff">0</text>
+    <text x="100" y="122" text-anchor="middle" font-size="13" fill="#9aa3ad">km/h</text>
+  </svg>
+  <div class="dright">
+    <div id="limSign"></div>
+    <div class="ind"><span id="indL">◀</span><span id="indR">▶</span></div>
+  </div>
+  <div id="action" class="action">Ready</div>
+</div>
+
+<!-- driver thoughts -->
+<div id="thought" class="hidden">
+  <div class="who"><span class="avatar">🧑‍✈️</span> Driver thinks</div>
+  <div id="thoughtText"></div>
+  <div id="ruleText"></div>
+</div>
+
+<!-- controls -->
+<div id="controls" class="glass hidden">
+  <button id="btnPlay" class="btn primary">▶ Drive</button>
+  <button id="btnRestart" class="btn" title="Restart">↺</button>
+  <div class="seg" id="speed"><button data-v="1" class="on">1×</button><button data-v="2">2×</button><button data-v="4">4×</button></div>
+  <div class="seg" id="cam">
+    <button data-v="driver" title="Driver's seat">👁 Driver</button><button data-v="chase" class="on" title="Behind the car">🚗 Chase</button>
+    <button data-v="drone" title="Drone">🛸 Drone</button><button data-v="top" title="From above">🗺 Top</button><button data-v="free" title="Move the map yourself">✋ Free</button>
+  </div>
+  <button id="btnExit" class="btn" title="Back to planning">✕</button>
+</div>
+
+<div id="score" class="glass hidden"></div>
+<div id="modal" class="hidden"><div class="card" id="modalCard"></div></div>
+<div id="toast"></div>
+<div id="loading" class="hidden"><div class="spinner"></div><div id="loadingText">Loading…</div></div>
+
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.170.0/build/three.module.js", "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/" } }
+</script>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
