@@ -20,19 +20,34 @@ const S = { from: null, to: null, model: null, world: null, running: false, paus
 let R;
 
 // ---------------- boot ----------------
-$('btnStart').onclick = () => { $('splash').classList.add('hidden'); };
+$('btnStart').onclick = () => { $('splash').classList.add('hidden'); document.body.classList.remove('welcome'); $('inFrom').focus({ preventScroll: true }); };
 R = new Renderer('map');
 R.ready.catch(() => toast('Map failed to load. Check the internet connection.'));
 
 PRESETS.forEach(p => {
-  const c = document.createElement('div');
+  const c = document.createElement('button');
+  c.type = 'button';
   c.className = 'chip';
-  c.textContent = p.name;
-  c.title = p.desc;
-  c.onclick = () => { setPoint('from', p.a, p.an); setPoint('to', p.b, p.bn); plan(); };
+  c.setAttribute('aria-pressed', 'false');
+  const title = document.createElement('strong'), desc = document.createElement('small');
+  title.textContent = p.name; desc.textContent = p.desc;
+  c.append(title, desc);
+  c.onclick = () => {
+    setPoint('from', p.a, p.an); setPoint('to', p.b, p.bn);
+    document.querySelectorAll('.chip').forEach(b => b.setAttribute('aria-pressed', String(b === c)));
+    plan();
+  };
   $('presets').appendChild(c);
 });
-$('btnCollapse').onclick = () => $('planner').classList.toggle('collapsed');
+function collapsePlanner(collapsed) {
+  $('planner').classList.toggle('collapsed', collapsed);
+  const b = $('btnCollapse');
+  b.textContent = collapsed ? '+' : '−';
+  b.title = collapsed ? 'Expand route planner' : 'Collapse route planner';
+  b.setAttribute('aria-label', b.title);
+  b.setAttribute('aria-expanded', String(!collapsed));
+}
+$('btnCollapse').onclick = () => collapsePlanner(!$('planner').classList.contains('collapsed'));
 $('btnRules').onclick = showRules;
 segGroup('density', v => { S.density = +v; });
 segGroup('speed', v => { S.speed = +v; });
@@ -41,12 +56,13 @@ segGroup('cam', v => setCam(v));
 // ---------------- points & search ----------------
 const pinEls = {};
 function setPoint(which, p, name) {
+  document.querySelectorAll('.chip').forEach(b => b.setAttribute('aria-pressed', 'false'));
   S[which] = { p, name };
   $(which === 'from' ? 'inFrom' : 'inTo').value = name || '';
   if (pinEls[which]) pinEls[which].remove();
   const el = document.createElement('div');
   el.className = 'pin';
-  el.innerHTML = `<div style="width:18px;height:18px;border-radius:50%;border:3px solid #fff;background:${which === 'from' ? '#00d4a6' : '#ff5a5f'};box-shadow:0 2px 8px rgba(0,0,0,.5)"></div>`;
+  el.innerHTML = `<div style="width:18px;height:18px;border-radius:50%;border:3px solid #fff;background:${which === 'from' ? '#55e0c3' : '#ff8b79'};box-shadow:0 2px 8px rgba(0,0,0,.5)"></div>`;
   pinEls[which] = new maplibregl.Marker({ element: el }).setLngLat([p[1], p[0]]).addTo(R.map);
 }
 R.map.on('click', async e => {
@@ -59,36 +75,57 @@ R.map.on('click', async e => {
   if (S[which] && S[which].p === p) { S[which].name = n; $(which === 'from' ? 'inFrom' : 'inTo').value = n; }
 });
 for (const [inp, box, which] of [['inFrom', 'sgFrom', 'from'], ['inTo', 'sgTo', 'to']]) {
-  let timer;
+  let timer, searchVersion = 0;
   $(inp).addEventListener('input', () => {
+    const version = ++searchVersion;
     clearTimeout(timer);
+    S[which] = null;
+    pinEls[which]?.remove();
+    document.querySelectorAll('.chip').forEach(b => b.setAttribute('aria-pressed', 'false'));
+    $(box).innerHTML = '';
     const q = $(inp).value.trim();
     if (q.length < 3) { $(box).innerHTML = ''; return; }
     timer = setTimeout(async () => {
       try {
         const res = await searchPlace(q);
+        if (version !== searchVersion) return;
         $(box).innerHTML = '';
         res.forEach(r => {
-          const d = document.createElement('div');
+          const d = document.createElement('button');
+          d.type = 'button';
           d.textContent = r.name;
-          d.onclick = () => { setPoint(which, r.p, r.name); $(box).innerHTML = ''; R.map.flyTo({ center: [r.p[1], r.p[0]], zoom: 15 }); };
+          d.onclick = () => { ++searchVersion; setPoint(which, r.p, r.name); $(box).innerHTML = ''; R.map.flyTo({ center: [r.p[1], r.p[0]], zoom: 15 }); };
           $(box).appendChild(d);
         });
         if (!res.length) $(box).innerHTML = '<div>No match in Osnabrück</div>';
-      } catch { $(box).innerHTML = ''; }
+      } catch { if (version === searchVersion) $(box).innerHTML = ''; }
     }, 450);
   });
-  $(inp).addEventListener('blur', () => setTimeout(() => ($(box).innerHTML = ''), 250));
+  // Keep suggestions open while keyboard focus moves through the results.
+  $(inp).closest('.field').addEventListener('focusout', e => {
+    if (!e.currentTarget.contains(e.relatedTarget)) {
+      clearTimeout(timer); ++searchVersion;
+      setTimeout(() => { if (!$(inp).closest('.field').contains(document.activeElement)) $(box).innerHTML = ''; }, 150);
+    }
+  });
 }
 
 // ---------------- planning ----------------
 $('btnPlan').onclick = plan;
+let planning = false;
 async function plan() {
+  if (planning) return;
   if (!S.from || !S.to) { toast('Choose a start and a destination first.'); return; }
-  await R.ready;
-  stopLesson();
-  loading('Finding the best route…');
+  planning = true;
+  $('btnPlan').disabled = true;
+  loading('Preparing the city map…');
   try {
+    await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Map loading timed out. Check your internet connection and try again.')), 25000);
+      R.ready.then(value => { clearTimeout(timeout); resolve(value); }, err => { clearTimeout(timeout); reject(err); });
+    });
+    stopLesson();
+    loading('Finding the best route…');
     const route = await fetchRoute(S.from.p, S.to.p);
     loading('Reading signs, traffic lights and speed limits from OpenStreetMap…');
     const coords = route.routes[0].geometry.coordinates.map(c => [c[1], c[0]]);
@@ -98,29 +135,29 @@ async function plan() {
     R.setRoute(model);
     showSummary(model);
     $('controls').classList.remove('hidden');
-    if (innerWidth < 900) $('planner').classList.add('collapsed');
+    if (innerWidth <= 900) collapsePlanner(true);
     S.world = null;
   } catch (e) {
     console.error(e);
     toast('Could not plan the route: ' + e.message);
-  } finally { loading(null); }
+  } finally { planning = false; $('btnPlan').disabled = false; loading(null); }
 }
 
 function showSummary(m) {
   const c = t => m.hazards.filter(h => t.includes(h.type)).length;
   const turns = m.turns.filter(t => t.dir === 'left' || t.dir === 'right');
-  const l30 = m.seg.filter(s => s.limit <= 30).length / m.seg.length;
+  const l30 = m.seg.filter(s => s.limit <= 30).length / Math.max(1, m.seg.length);
   $('summary').innerHTML = `
     <div class="big"><b>${(m.total / 1000).toFixed(1)} km</b> · about ${Math.round(m.duration / 60)} min · ${Math.round(l30 * 100)}% at 30 or less</div>
     <div class="stats">
-      <div class="stat"><b>${c(['signal', 'pedsignal'])}</b><span>🚦 lights</span></div>
-      <div class="stat"><b>${c(['stop', 'give_way'])}</b><span>🛑 signs</span></div>
-      <div class="stat"><b>${c(['rvl'])}</b><span>⚠️ right-before-left</span></div>
-      <div class="stat"><b>${c(['zebra', 'crossing'])}</b><span>🚶 crossings</span></div>
-      <div class="stat"><b>${turns.filter(t => t.dir === 'left').length}</b><span>⬅ left turns</span></div>
-      <div class="stat"><b>${turns.filter(t => t.dir === 'right').length}</b><span>➡ right turns</span></div>
-      <div class="stat"><b>${c(['roundabout'])}</b><span>🔄 roundabouts</span></div>
-      <div class="stat"><b>${Math.round(m.matched * 100)}%</b><span>road data match</span></div>
+      <div class="stat"><b>${c(['signal', 'pedsignal'])}</b><span>Traffic lights</span></div>
+      <div class="stat"><b>${c(['stop', 'give_way'])}</b><span>Stop / yield</span></div>
+      <div class="stat"><b>${c(['rvl'])}</b><span>Right before left</span></div>
+      <div class="stat"><b>${c(['zebra', 'crossing'])}</b><span>Crossings</span></div>
+      <div class="stat"><b>${turns.filter(t => t.dir === 'left').length}</b><span>Left turns</span></div>
+      <div class="stat"><b>${turns.filter(t => t.dir === 'right').length}</b><span>Right turns</span></div>
+      <div class="stat"><b>${c(['roundabout'])}</b><span>Roundabouts</span></div>
+      <div class="stat"><b>${Math.round(m.matched * 100)}%</b><span>Road data match</span></div>
     </div>`;
 }
 
@@ -139,9 +176,12 @@ function startLesson() {
   S.world.on(onEvent);
   S.running = true; S.paused = false; S.asked.clear(); S.quiz = { right: 0, total: 0 };
   S.lastH = null;
+  lastLim = null;
+  prevH = null; wheel = 0;
+  updateJourney(0, 0);
   $('btnPlay').textContent = '⏸ Pause';
   $('planner').classList.add('hidden');
-  for (const id of ['nav', 'dash', 'street', 'score']) $(id).classList.remove('hidden');
+  for (const id of ['nav', 'dash', 'street', 'score', 'journey']) $(id).classList.remove('hidden');
   setCam(S.cam === 'free' ? 'chase' : S.cam);
   think(thoughtFor('prestart'));
   updateScore();
@@ -149,22 +189,24 @@ function startLesson() {
 function stopLesson() {
   S.running = false; S.world = null;
   if (R.live) { R.live = false; R.declutter(); }
-  for (const id of ['nav', 'dash', 'street', 'thought', 'score', 'cockpit']) $(id).classList.add('hidden');
-  $('planner').classList.remove('hidden', 'collapsed');
+  for (const id of ['nav', 'dash', 'street', 'thought', 'score', 'cockpit', 'journey']) $(id).classList.add('hidden');
+  $('planner').classList.remove('hidden');
+  collapsePlanner(false);
   $('btnPlay').textContent = '▶ Drive';
   if (R.map.getSource('veh')) R.map.getSource('veh').setData({ type: 'FeatureCollection', features: [] });
   if (R.s3d.ready && R.s3d.scene) R.s3d.clearDynamic();
 }
 function setCam(v) {
   S.cam = v;
-  document.querySelectorAll('#cam button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
+  document.querySelectorAll('#cam button').forEach(b => { const on = b.dataset.v === v; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
   $('cockpit').classList.toggle('hidden', !(v === 'driver' && S.running));
+  $('dash').classList.toggle('driver-compact', v === 'driver');
   if (v === 'free') R.map.easeTo({ pitch: 55, zoom: 17, duration: 800 });
 }
 
 // ---------------- events → thoughts / quiz ----------------
 function onEvent(type, d) {
-  if (type === 'arrive') { think(thoughtFor('arrive')); setTimeout(() => showEnd(d.stats), 1200); return; }
+  if (type === 'arrive') { const finishedWorld = S.world; think(thoughtFor('arrive')); setTimeout(() => { if (S.world === finishedWorld && S.running) showEnd(d.stats); }, 1200); return; }
   let qk = null;
   if (type === 'approach' && QUIZ[d.h.type]) qk = d.h.type;
   if (type === 'turn' && (d.dir === 'left' || d.dir === 'right')) qk = d.dir;
@@ -199,12 +241,13 @@ function askQuiz(key, th) {
   $('modalCard').innerHTML = `<div style="color:#667;font-size:12px;font-weight:700;letter-spacing:1px">❓ QUIZ · ${TITLES[key] || (key === 'left' ? 'Left turn' : key === 'right' ? 'Right turn' : 'Speed')}</div>
     <h2>${q.q}</h2>${order.map((o, i) => `<button class="opt" data-i="${i}">${o.t}</button>`).join('')}<div class="why" id="why"></div>`;
   $('modal').classList.remove('hidden');
+  $('modalCard').focus();
   $('modalCard').querySelectorAll('.opt').forEach(b => b.onclick = () => {
     const o = order[+b.dataset.i];
     S.quiz.total++; if (o.ok) S.quiz.right++;
     $('modalCard').querySelectorAll('.opt').forEach((x, i) => { x.disabled = true; if (order[i].ok) x.classList.add('right'); else if (x === b) x.classList.add('wrong'); });
     $('why').innerHTML = `${o.ok ? '✅ Correct!' : '❌ Not quite.'} ${q.why}<br><br><button class="btn primary" id="qGo">Continue driving</button>`;
-    $('qGo').onclick = () => { $('modal').classList.add('hidden'); S.paused = false; think(th); updateScore(); };
+    $('qGo').onclick = () => { $('modal').classList.add('hidden'); S.paused = false; $('btnPlay').textContent = '⏸ Pause'; think(th); updateScore(); };
   });
 }
 
@@ -217,6 +260,7 @@ function showEnd(st) {
     ${S.quiz.total ? `<p>Quiz: <b>${S.quiz.right}/${S.quiz.total}</b> correct</p>` : '<p>Tip: turn on <b>Quiz mode</b> to test yourself next time.</p>'}
     <button class="btn primary" id="eAgain">Drive again</button> <button class="btn" id="eNew">New route</button>`;
   $('modal').classList.remove('hidden');
+  $('modalCard').focus();
   $('eAgain').onclick = () => { $('modal').classList.add('hidden'); startLesson(); };
   $('eNew').onclick = () => { $('modal').classList.add('hidden'); stopLesson(); R.overview(); };
 }
@@ -225,6 +269,7 @@ function showRules() {
   $('modalCard').innerHTML = `<h2>📖 German road rules</h2>${RULES.map(([t, d]) => `<div class="rule-item"><b>${t}</b>: ${d}</div>`).join('')}
     <button class="btn primary" id="rClose">Close</button>`;
   $('modal').classList.remove('hidden');
+  $('modalCard').focus();
   const wasPaused = S.paused; S.paused = true;
   $('rClose').onclick = () => { $('modal').classList.add('hidden'); S.paused = wasPaused; };
 }
@@ -243,7 +288,7 @@ function loop(now) {
   if (!w || !S.running) return;
   if (!S.paused) {
     let sdt = rdt * S.speed;
-    while (sdt > 0) { const h = Math.min(0.04, sdt); w.step(h); sdt -= h; }
+    while (sdt > 0 && !S.paused) { const h = Math.min(0.04, sdt); w.step(h); sdt -= h; }
   }
   const blinkOn = (w.t * 1.5) % 1 < 0.5;
   try {
@@ -262,12 +307,25 @@ function arc(cx, cy, r, a0, a1) {
   return `M${x0.toFixed(1)} ${y0.toFixed(1)} A${r} ${r} 0 ${a0 - a1 > Math.PI ? 1 : 0} 1 ${x1.toFixed(1)} ${y1.toFixed(1)}`;
 }
 
+function updateJourney(distance, seconds) {
+  const total = S.model?.total || 0;
+  const percent = total ? Math.round(clamp(distance / total, 0, 1) * 100) : 0;
+  const remaining = Math.max(0, total - distance);
+  const rem = remaining >= 1000 ? (remaining / 1000).toFixed(1) + ' km' : Math.round(remaining) + ' m';
+  $('journeyPercent').textContent = percent + '%';
+  $('journeyFill').style.width = percent + '%';
+  $('journeyBar').setAttribute('aria-valuenow', String(percent));
+  $('journeyRemaining').textContent = rem + ' left';
+  const elapsed = Math.floor(seconds || 0);
+  $('journeyTime').textContent = Math.floor(elapsed / 60) + ':' + String(elapsed % 60).padStart(2, '0') + ' elapsed';
+}
 function hud(w, dt, blinkOn) {
   const e = w.ego, m = S.model, kmh = e.v * 3.6, lim = m.limitAt(e.d);
   const frac = clamp(kmh / 80, 0.001, 1);
   $('gSpeed').textContent = Math.round(kmh);
   $('gArc').setAttribute('d', arc(100, 110, 80, Math.PI, Math.PI - frac * Math.PI));
-  $('gArc').setAttribute('stroke', kmh > lim + 2 ? '#ff3b30' : '#3d8bff');
+  $('gArc').setAttribute('stroke', kmh > lim + 2 ? '#ff625d' : '#55e0c3');
+  updateJourney(e.d, w.t);
   const la = Math.PI - clamp(lim / 80, 0, 1) * Math.PI;
   const g = $('gLim');
   g.setAttribute('x1', 100 + 66 * Math.cos(la)); g.setAttribute('y1', 110 - 66 * Math.sin(la));
@@ -304,7 +362,7 @@ function hud(w, dt, blinkOn) {
   const nl = m.hazards.find(h => (h.type === 'signal' || h.type === 'pedsignal') && h.stopDist > e.d - 1 && h.stopDist < e.d + 120);
   $('navLight').classList.toggle('hidden', !nl);
   if (nl) $('navLight').dataset.state = w.sig(nl);
-  $('dash').classList.toggle('hidden', S.cam === 'driver');
+  $('dash').classList.toggle('driver-compact', S.cam === 'driver');
   $('street').textContent = name ? `📍 ${name}` : '📍 Unnamed road';
 
   // cockpit
@@ -323,13 +381,23 @@ function hud(w, dt, blinkOn) {
 
 // ---------------- helpers ----------------
 function segGroup(id, fn) {
-  document.querySelectorAll(`#${id} button`).forEach(b => b.onclick = () => {
-    document.querySelectorAll(`#${id} button`).forEach(x => x.classList.toggle('on', x === b));
-    fn(b.dataset.v);
+  const buttons = [...document.querySelectorAll(`#${id} button`)];
+  buttons.forEach(b => {
+    b.setAttribute('aria-pressed', String(b.classList.contains('on')));
+    b.onclick = () => {
+      buttons.forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', String(x === b)); });
+      fn(b.dataset.v);
+    };
   });
 }
 function loading(t) { $('loading').classList.toggle('hidden', !t); if (t) $('loadingText').textContent = t; }
 function toast(t) { const el = $('toast'); el.textContent = t; el.style.display = 'block'; clearTimeout(el._t); el._t = setTimeout(() => (el.style.display = 'none'), 4500); }
 
+document.addEventListener('keydown', e => {
+  if (e.key === ' ' && S.running && $('modal').classList.contains('hidden') &&
+      !e.target.closest('button, input, textarea, select, [contenteditable], [role="button"]')) {
+    e.preventDefault(); $('btnPlay').click();
+  }
+});
 window.osna = S; // handy for debugging in the console
 window.osnaR = R;

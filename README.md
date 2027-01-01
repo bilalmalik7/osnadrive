@@ -18,6 +18,12 @@ It opens http://127.0.0.1:8765.
   with the matching rule. Optional voice and quiz mode.
 - Cameras: driver's seat (cockpit with steering wheel), chase, drone, top and free.
 
+## Interface
+- Map-first welcome screen and responsive route planner with descriptive practice-route cards.
+- Navigation HUD with next manoeuvre, the current speed limit, distance remaining, elapsed simulation time and lesson progress.
+- Compact driver-view speed-limit display, driving coach card and keyboard-accessible controls.
+- While driving, press **Space** to pause or continue (when focus is not on another interactive control).
+
 ## Graphics
 - MapLibre GL 5 map (OpenFreeMap vector tiles) with 3D buildings, asphalt roads at true width, sky and fog.
 - Three.js custom layer: glTF cars with spinning/steering wheels, brake lights, indicators, glass with a driver inside,

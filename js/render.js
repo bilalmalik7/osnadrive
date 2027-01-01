@@ -8,7 +8,9 @@ const M_PER_PX0 = lat => 40075016.7 * Math.cos(lat * D2R) / 512; // metres per p
 const metric = (m, lat = 52.27) => ['interpolate', ['exponential', 2], ['zoom'],
   10, 0.6, 15, ['*', m, 2 ** 15 / M_PER_PX0(lat)], 24, ['*', m, 2 ** 24 / M_PER_PX0(lat)]];
 
-const fitPad = () => (innerWidth < 900 ? { top: 60, bottom: 140, left: 30, right: 30 } : { top: 80, bottom: 140, left: 420, right: 80 });
+const fitPad = () => (innerWidth <= 900
+  ? { top: 55, bottom: Math.min(115, innerHeight * .25), left: 26, right: 32 }
+  : { top: 80, bottom: 120, left: 430, right: 80 });
 const SKIN = ['#f1c27d', '#e0ac69', '#c68642', '#8d5524', '#ffdbac'];
 
 export class Renderer {
@@ -42,7 +44,7 @@ export class Renderer {
       // close up: asphalt roads with light stone kerbs/pavement instead of map colours
       const orig = map.getPaintProperty(l.id, 'line-color');
       const o = typeof orig === 'string' ? orig : casing ? '#cfcdc9' : '#ffffff';
-      try { map.setPaintProperty(l.id, 'line-color', ['interpolate', ['linear'], ['zoom'], 15.5, o, 17, casing ? '#b8b4ad' : '#595d63']); } catch { /* keep */ }
+      try { map.setPaintProperty(l.id, 'line-color', ['interpolate', ['linear'], ['zoom'], 15.5, o, 17, casing ? '#c1beb5' : '#535861']); } catch { /* keep */ }
     }
     for (const l of style.layers) {
       if (l.type === 'symbol') {
@@ -65,7 +67,7 @@ export class Renderer {
           'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0], 'fill-extrusion-opacity': 0.9 } });
     }
     try {
-      map.setSky({ 'sky-color': '#7fb7ea', 'horizon-color': '#dcebf7', 'fog-color': '#e8eef4', 'sky-horizon-blend': 0.6,
+      map.setSky({ 'sky-color': '#8bbce8', 'horizon-color': '#e8f0f7', 'fog-color': '#edf1f4', 'sky-horizon-blend': 0.6,
         'horizon-fog-blend': 0.7, 'fog-ground-blend': 0.85, 'atmosphere-blend': 0.6 });
     } catch { /* older engines */ }
     map.on('zoomend', () => this.declutter());
@@ -75,11 +77,11 @@ export class Renderer {
     map.addSource('lane', { type: 'geojson', data: empty });
     map.addSource('veh', { type: 'geojson', data: empty });
     map.addLayer({ id: 'route-casing', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: { 'line-color': '#0b3d91', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 6, 16, 10], 'line-opacity': ['interpolate', ['linear'], ['zoom'], 16, 0.85, 18, 0] } }, firstSymbol);
+      paint: { 'line-color': '#0b635c', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 6, 16, 10], 'line-opacity': ['interpolate', ['linear'], ['zoom'], 16, 0.85, 18, 0] } }, firstSymbol);
     map.addLayer({ id: 'route-line', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: { 'line-color': '#3d8bff', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 3.5, 16, 6], 'line-opacity': ['interpolate', ['linear'], ['zoom'], 16, 1, 18, 0] } }, firstSymbol);
+      paint: { 'line-color': '#30d8b5', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 3.5, 16, 6], 'line-opacity': ['interpolate', ['linear'], ['zoom'], 16, 1, 18, 0] } }, firstSymbol);
     map.addLayer({ id: 'lane-band', type: 'line', source: 'lane', minzoom: 16, layout: { 'line-join': 'round' },
-      paint: { 'line-color': '#3d8bff', 'line-opacity': ['interpolate', ['linear'], ['zoom'], 16, 0.35, 19, 0.14], 'line-width': metric(2.6), 'line-offset': metric(['get', 'off']) } }, firstSymbol);
+      paint: { 'line-color': '#30d8b5', 'line-opacity': ['interpolate', ['linear'], ['zoom'], 16, 0.35, 19, 0.14], 'line-width': metric(2.6), 'line-offset': metric(['get', 'off']) } }, firstSymbol);
     map.addSource('marks', { type: 'geojson', data: empty });
     map.addSource('marklines', { type: 'geojson', data: empty });
     map.addLayer({ id: 'bike-lane', type: 'line', source: 'marklines', minzoom: 15, filter: ['==', ['get', 'k'], 'bike'],
