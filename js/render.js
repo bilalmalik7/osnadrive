@@ -263,7 +263,7 @@ export class Renderer {
     if(cam!=='free')this.camera(cam,ep.p,ep.h,dt);
     if(this.lastView!==cam){
       this.lastView=cam;
-      const flat=cam==='chase'||cam==='top';
+      const flat=cam==='top'||(cam==='chase'&&world.m.limited);
       // Low-detail map tiles can contain oversized extrusions that hide the road.
       for(const b of this.baseBuildings||[]) try{map.setLayoutProperty(b.id,'visibility',flat?'none':'visible');}catch{}
       try{map.setLayoutProperty('practice-buildings','visibility',cam==='top'?'none':'visible');}catch{}
@@ -328,7 +328,7 @@ export class Renderer {
     const map = this.map, H = map.getCanvas().clientHeight || 800;
     const cfg = {
       driver: { pitch: 73, dist: 1.8 / Math.cos(73 * D2R), fwd: 0.3 },
-      chase: { pitch: 50, dist: 40, fwd: -22 },
+      chase: { pitch: 50, dist: 40, fwd: -30 },
       drone: { pitch: 42, dist: 110, fwd: -58 },
       top: { pitch: 0, dist: 190, fwd: 0 },
     }[mode];
