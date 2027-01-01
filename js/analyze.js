@@ -2,6 +2,8 @@
 // per-segment road info (limit, class, one-way), junctions, hazards, turns and a speed profile.
 import { hav, bearing, angDiff, Line, proj, clamp } from './geo.js';
 
+import { roadWidth } from './road.js';
+
 const RANK = {
   motorway: 7, motorway_link: 6, trunk: 6, trunk_link: 5, primary: 5, primary_link: 4,
   secondary: 4, secondary_link: 3, tertiary: 3, tertiary_link: 2, unclassified: 2,
@@ -36,10 +38,12 @@ function mkSeg(hit) {
   const hw = tags.highway || 'road';
   const fwd = hit ? hit.fwd : true;
   const limit = parseLimit(tags, fwd);
+  const width = roadWidth(tags);
+  const speedMapped = [tags.maxspeed, tags['maxspeed:forward'], tags['maxspeed:backward'], tags['zone:maxspeed'], tags['maxspeed:type'], tags['source:maxspeed']].some(v=>v && /\d|walk|living|none|rural|motorway/i.test(v));
   let vdrive = limit / 3.6 * 0.97;
   if (hw === 'service') vdrive = Math.min(vdrive, 20 / 3.6);
   return {
-    tags, hw, fwd, limit, vdrive,
+    tags, hw, fwd, limit, vdrive, width: width.metres, measuredWidth: width.measured, speedMapped, matched: !!hit,
     rank: RANK[hw] ?? 2,
     name: tags.name || tags.ref || '',
     oneway: ['yes', '1', '-1'].includes(tags.oneway) || tags.junction === 'roundabout' || tags.junction === 'circular' || hw.startsWith('motorway'),
@@ -124,17 +128,12 @@ export function buildModel(routeJson, osm, rng = Math.random) {
         }
       }
     }
-    if (hit) matched++; else hit = nearestWay(ways, coords[i], coords[i + 1]);
+    if (!hit) hit = nearestWay(ways, coords[i], coords[i + 1]);
+    if (hit) matched++;
     seg.push(mkSeg(hit));
   }
   if (!seg.length) seg.push(mkSeg(null));
-  // remove speed-limit flicker shorter than 25 m
-  for (let i = 1; i < seg.length; i++) {
-    if (seg[i].limit === seg[i - 1].limit) continue;
-    let j = i, len = 0;
-    while (j < seg.length && seg[j].limit === seg[i].limit) { len += cum[j + 1] - cum[j]; j++; }
-    if (len < 25 && j < seg.length) for (let k = i; k < j; k++) { seg[k].limit = seg[i - 1].limit; seg[k].vdrive = Math.min(seg[k].vdrive, seg[k].limit / 3.6 * 0.97); }
-  }
+  // Retain short mapped speed restrictions rather than smoothing them away.
   const segAt = d => seg[Math.min(line.idx(d), seg.length - 1)];
 
   // ---- junctions (need OSM node ids of the route)
@@ -161,7 +160,12 @@ export function buildModel(routeJson, osm, rng = Math.random) {
           if (Math.abs(angDiff(brg, backBrg)) < 20 || Math.abs(angDiff(brg, outBrg)) < 20) continue;
           const outward = nb === k + 1; // travel along way direction leaves the junction
           const inflow = !((ow === 'yes' || ow === '1') && outward) && !(ow === '-1' && !outward);
-          side.push({ brg, rank: rk, inflow, name: w.tags.name || '' });
+          const path = [p]; let length=0;
+          for(let index=nb;index>=0&&index<w.geometry.length&&length<85;index+=outward?1:-1){
+            const q=[w.geometry[index].lat,w.geometry[index].lon];
+            length+=hav(path.at(-1),q);path.push(q);
+          }
+          side.push({ brg, rank: rk, inflow, name: w.tags.name || '', path });
         }
       }
       if (!side.length) continue;
@@ -364,7 +368,7 @@ export function buildModel(routeJson, osm, rng = Math.random) {
   const prioritySigns = [];
   let lastPrio = -1e9;
   for (const j of junctions) {
-    if (j.controlled || j.signed || j.maxSide >= j.egoRank || j.egoRank < 3) continue;
+    if (j.controlled || j.signed || seg[Math.max(0,j.i-1)].tags.priority_road !== 'designated') continue;
     if (j.dist - lastPrio > 400) prioritySigns.push({ dist: Math.max(8, j.dist - 25) });
     lastPrio = j.dist;
   }
@@ -373,8 +377,9 @@ export function buildModel(routeJson, osm, rng = Math.random) {
   const parked = parkedCars({ seg, cum, total: line.total, hazards: hz, turns, junctions }, rng);
 
   return {
-    line, coords, seg, hazards: hz, turns, junctions, rbExits, limitSigns, prioritySigns, trees, parked,
-    total: line.total, duration: r.duration, matched: ids ? matched / (N - 1) : 0,
+    line, coords, seg, roadWays: ways, hazards: hz, turns, junctions, rbExits, limitSigns, prioritySigns, trees, parked,
+    total: line.total, duration: r.duration, matched: matched / Math.max(1, N - 1),
+    measured: seg.filter(s=>s.measuredWidth).length / Math.max(1,seg.length),
     segAt, profileAt,
     limitAt: d => segAt(d).limit,
     oneway: d => segAt(d).oneway,
@@ -404,10 +409,10 @@ export function parkedCars(m, rng = Math.random) {
       const s = segAtD(d);
       const wside = (side === 1) === s.fwd ? 'right' : 'left';
       let ok = sideParking(s.tags, wside);
-      if (ok === null) ok = s.rank <= 2 && !s.living && s.hw !== 'service' && !s.rb && rng() < (s.oneway && side === -1 ? 0.25 : 0.5);
+      if (ok === null) ok = false;
       if (ok && !blocked(d)) {
         const perp = ok === 'perp';
-        out.push({ d, side, perp, lat: side * ((s.oneway ? 3.0 : 3.9) + (perp ? 1.6 : 0)) });
+        out.push({ d, side, perp, lat: side * ((s.width || 6) / 2 + (perp ? 2.2 : 1.05)) });
         d += (perp ? 2.6 : 5.3) + rng() * 2.2;
         if (rng() < 0.18) d += 6 + rng() * 14;
       } else d += 3;
