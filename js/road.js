@@ -1,6 +1,6 @@
 // Shared geometry for map surfaces, lane positions and vehicle poses.
 // OSM widths are metres when explicitly specified; otherwise these are estimates.
-import { bearing, angDiff, local, clamp, hav } from './geo.js';
+import { bearing, angDiff, local, clamp, hav, box } from './geo.js';
 export function roadWidth(tags = {}) {
   const text = String(tags.width || tags['width:carriageway'] || '').trim();
   const measured = /^\d+(?:\.\d+)?(?:\s*m)?$/i.test(text) ? parseFloat(text) : NaN;
@@ -46,10 +46,17 @@ export function ribbon(coords, width) {
 }
 export function roadSurface(model) {
   const surface = [], curb = [];
+  // Use short overlapping road strips rather than a self-intersecting ribbon at U-turns.
+  const strip = (a,b,w) => ({type:'Polygon',coordinates:[box(a,bearing(a,b),-.6,hav(a,b)+.6,-w/2,w/2)]});
+  const joint=(p,w)=>({type:'Polygon',coordinates:[Array.from({length:13},(_,i)=>local(p,(i%12)*30, w/2,0).reverse())]});
   const add = (points, width) => {
-    const g = ribbon(points,width), c = ribbon(points,width+1.4);
-    if(g) surface.push({type:'Feature',properties:{},geometry:g});
-    if(c) curb.push({type:'Feature',properties:{},geometry:c});
+    const put=(arr,g)=>arr.push({type:'Feature',properties:{},geometry:g});
+    for(let i=1;i<points.length;i++){
+      if(hav(points[i-1],points[i])<.05)continue;
+      put(surface,strip(points[i-1],points[i],width));
+      put(curb,strip(points[i-1],points[i],width+1.4));
+      if(i<points.length-1){put(surface,joint(points[i],width));put(curb,joint(points[i],width+1.4));}
+    }
   };
   // Adjacent mapped roads provide the junction geometry; route surfaces
   // are generated from the routed centerline to keep car/road alignment.

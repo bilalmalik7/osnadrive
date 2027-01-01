@@ -105,7 +105,8 @@ export class Scene3D {
         self.scene.add(self.dynRoot, self.propRoot);
       },
       render(gl, args) {
-        if (!self.origin) return;
+        if (!self.origin||self.failed) return;
+        try {
         const m = args && args.defaultProjectionData ? args.defaultProjectionData.mainMatrix : args;
         const o = self.origin;
         const l = new THREE.Matrix4().makeTranslation(o.x, o.y, o.z)
@@ -113,9 +114,10 @@ export class Scene3D {
           .multiply(new THREE.Matrix4().makeRotationX(Math.PI / 2));
         self.camera.projectionMatrix = new THREE.Matrix4().fromArray(m).multiply(l);
         const c = self.map.getCanvas();
-        if (self._w !== c.width || self._h !== c.height) { self._w = c.width; self._h = c.height; self.renderer.setViewport(0, 0, c.width, c.height); }
         self.renderer.resetState();
+        self.renderer.setViewport(0, 0, c.width, c.height);
         self.renderer.render(self.scene, self.camera);
+        } catch(err){self.failed=true;console.warn('3D layer failed',err);}
       },
     };
   }

@@ -91,10 +91,11 @@
     <div id="summary" aria-live="polite"></div>
     <div class="label">Driving mode</div>
     <div class="mode-picker" id="mode" role="group" aria-label="Driving mode">
-      <button data-v="manual" class="on"> <strong>Drive yourself</strong><small>Arcade steering, pedals &amp; points</small></button>
+      <button data-v="manual" class="on"> <strong>Drive yourself</strong><small>Pedals, lane control &amp; coaching</small></button>
       <button data-v="auto"><strong>Guided lesson</strong><small>Watch the instructor drive</small></button>
+      <button data-v="exam"><strong>Mock driving exam</strong><small>Independent drive, pass or practise again</small></button>
     </div>
-    <div class="hint">Manual driving follows the chosen route; steering controls your lane position. German practice rules only.</div>
+    <div class="hint">Manual driving follows the chosen route; steering controls your lane position. German practice rules only. Mock exam uses clearly simulated exercises and is not an official test.</div>
     <div class="label">Settings</div>
     <div class="row"><span>Traffic</span>
       <div class="seg" id="density" role="group" aria-label="Traffic density"><button data-v="0">Off</button><button data-v="1">Light</button><button data-v="2" class="on">Normal</button><button data-v="3">Busy</button></div></div>
@@ -111,6 +112,7 @@
   <div id="navLight" class="tl hidden"><div class="tl-box"><i class="r"></i><i class="y"></i><i class="g"></i></div></div>
 </div>
 <div id="street" class="hidden"></div>
+<div id="examScenario" class="hidden" role="status"></div>
 <div id="journey" class="glass hidden">
   <div class="journey-top"><span>Lesson progress</span><strong id="journeyPercent">0%</strong></div>
   <div class="progress-track" id="journeyBar" role="progressbar" aria-label="Lesson progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="journeyFill"></div></div>
@@ -158,6 +160,7 @@
     <div class="drive-group"><button class="drive-key" data-drive="signalLeft" title="Q: left indicator" aria-label="Left indicator">Q <span>↖</span></button><button class="drive-key" data-drive="left" title="A or left arrow: steer left" aria-label="Steer left">A <span>←</span></button><button class="drive-key" data-drive="right" title="D or right arrow: steer right" aria-label="Steer right">D <span>→</span></button><button class="drive-key" data-drive="signalRight" title="E: right indicator" aria-label="Right indicator">E <span>↗</span></button></div>
     <div class="drive-group"><button class="drive-key brake-key" data-drive="brake" title="S or down arrow: brake">S <span>Brake</span></button><button class="drive-key gas-key" data-drive="throttle" title="W or up arrow: accelerate">W <span>Gas</span></button></div>
   </div>
+  <button id="btnCruise" class="btn assist-toggle" aria-pressed="false">Assisted drive</button>
   <div class="drive-caption">Hold W / S for pedals · A / D for lane steering · Q / E for indicators</div>
 </div>
 <div id="practiceFeedback" class="hidden" role="status"></div>

@@ -70,3 +70,12 @@ Run `node --test tests/practice.test.mjs` (Node 22+). Tests cover metric widths,
 ## Limits
 OSM data can be incomplete or outdated. Traffic is simulated, not live. Practice only: always follow the
 real signs and your driving instructor.
+
+## Driving school update
+- The real OSRM route becomes playable immediately; optional detailed OSM road tags load in the background. Starting a lesson freezes that model so live data cannot jump the car.
+- Chase view is now road-focused, with a shallower angle and low-detail building extrusions hidden. Vehicle rendering falls back to simple extrusions and a map-aligned marker if the 3D scene fails.
+- **Assisted drive** is a one-click instructor-assisted throttle in practice mode; braking cancels it. Manual W/S, A/D and Q/E remain available.
+- **Mock driving exam** removes instructor answers, adds explicitly fictional STOP and signal exercises when missing, and applies a simulated 30 km/h rule on unmapped segments. Results require route completion, 85 points, at least two successful checks and no serious violation. This is not a certified German driving exam.
+- Public routing and OSM servers can be unavailable; a successful route is cached locally for one day. The simulator still needs professional map infrastructure, survey-level lane and elevation data, and unrestricted steering/collision physics before a high-fidelity global launch.
+
+Tests: `node --test tests/practice.test.mjs` (16 checks).

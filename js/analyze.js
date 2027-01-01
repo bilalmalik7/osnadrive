@@ -148,6 +148,21 @@ export function buildModel(routeJson, osm, rng = Math.random) {
     seg.push(mkSeg(hit));
   }
   if (!seg.length) seg.push(mkSeg(null));
+  // OSRM step names and roundabout metadata remain available even if Overpass is offline.
+  let stepStart=0;
+  const steps=r.legs[0].steps||[];
+  for(const step of steps){
+    const stepEnd=stepStart+(Number(step.distance)||0);
+    for(let i=0;i<seg.length;i++){
+      const d=(cum[i]+cum[i+1])/2;
+      if(d<stepStart||d>=stepEnd||seg[i].matched)continue;
+      seg[i].name=step.name||step.ref||'';
+      if(/roundabout|rotary/.test(step.maneuver?.type||'')){
+        seg[i].oneway=true;seg[i].rb=true;seg[i].width=4;
+      }
+    }
+    stepStart=stepEnd;
+  }
   // Retain short mapped speed restrictions rather than smoothing them away.
   const segAt = d => seg[Math.min(line.idx(d), seg.length - 1)];
 
@@ -372,11 +387,11 @@ export function buildModel(routeJson, osm, rng = Math.random) {
   const limitSigns = [];
   let last = null;
   for (let i = 0; i < seg.length; i++) {
-    if (seg[i].limit !== last) {
+    if (seg[i].speedMapped && seg[i].limit !== last) {
       const z = [seg[i].tags['zone:maxspeed'], seg[i].tags['maxspeed:type'], seg[i].tags['source:maxspeed']].join(' ');
       limitSigns.push({ dist: cum[i], limit: seg[i].limit, living: seg[i].living, zone: seg[i].limit === 30 && /zone/i.test(z) });
       last = seg[i].limit;
-    }
+    } else if(!seg[i].speedMapped) last=null;
   }
 
   // priority-road signs: first unsigned junction where we are on the bigger road

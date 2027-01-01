@@ -277,7 +277,11 @@ export class World {
     for (const v of this.vehicles) {
       const c = ctl.get(v), prev = v.d;
       if(v===e && this.manual){
-        steering=driverStep(v,this.input,dt,m.segAt(v.d));
+        if(this.input.cruise&&!this.input.brake){
+          steering=driverStep(v,{...this.input,throttle:c.tv>v.v+.4,brake:false},dt,m.segAt(v.d));
+          v.v=Math.min(v.v,Math.max(0,c.tv));
+          if(c.stopAt<Infinity&&v.d+v.v*dt>c.stopAt&&v.d<=c.stopAt){v.d=c.stopAt;v.v=0;}
+        }else steering=driverStep(v,this.input,dt,m.segAt(v.d));
         const leader=fwd[fwd.indexOf(v)+1];
         const maxD=leader ? leader.d-leader.len/2-v.len/2-1.6 : Infinity;
         let next=v.d+v.v*dt;

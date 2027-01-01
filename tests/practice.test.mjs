@@ -93,3 +93,32 @@ test('route-only fallback still generates a driveable surface and estimated limi
  input.throttle=true;for(let i=0;i<200;i++)w.step(.04);
  assert.equal(w.practice.points,100);
 });
+
+import { examModel, examResult } from '../js/exam.js';
+test('exam adds labeled scenarios without mutating real route dataset',()=>{
+  const base=buildModel(route,{elements:[]},()=>.5);
+  const exam=examModel(base);
+  assert.equal(base.hazards.length,0);
+  assert.ok(exam.hazards.some(h=>h.scenario));
+  assert.equal(exam.segAt(10).scenarioLimit,true);
+  assert.equal(exam.limitAt(10),30);
+  assert.equal(base.segAt(10).speedMapped,false);
+});
+test('mock exam pass requires completion, checks, and no serious errors',()=>{
+  assert.equal(examResult({points:95,passed:3,violations:[]},true).pass,true);
+  assert.equal(examResult({points:100,passed:5,violations:[]},false).pass,false);
+  assert.equal(examResult({points:88,passed:4,violations:[{points:12}]},true).pass,false);
+  assert.equal(examResult({points:100,passed:0,violations:[]},true).pass,false);
+});
+test('one-click assistance moves the vehicle with no held key and brake overrides it',()=>{
+  const input={...inputState(),cruise:true};
+  const w=new World(model(),{density:0,manual:true,input});
+  for(let i=0;i<200;i++)w.step(.04);
+  assert.ok(w.ego.d>15);
+  input.brake=true;for(let i=0;i<200;i++)w.step(.04);
+  assert.equal(w.ego.v,0);
+});
+test('fallback route uses OSRM road names where available',()=>{
+ const r=structuredClone(route);r.routes[0].legs[0].steps[0].name='Example Street';
+ const m=buildModel(r,{elements:[]},()=>.5);assert.equal(m.nameAt(5),'Example Street');
+});

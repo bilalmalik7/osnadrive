@@ -15,6 +15,8 @@ const MAX_ROUTE_METRES=12000;
 export const MAX_SNAP_METRES=120;
 
 export async function fetchRoute(a, b) {
+  const key='osna-route-v1-'+hash([...a,...b].map(n=>n.toFixed(6)).join(','));
+  try{const c=JSON.parse(localStorage.getItem(key));if(c?.data&&Date.now()-c.timestamp<86400000)return c.data;}catch{}
   let lastErr;
   for (const base of ROUTERS) {
     try {
@@ -27,6 +29,7 @@ export async function fetchRoute(a, b) {
         if (route.distance>MAX_ROUTE_METRES) throw new Error('Choose a city practice route under 12 km.');
         if (j.waypoints?.some(w=>w.distance>MAX_SNAP_METRES)) throw new Error('A selected place is too far from a drivable road. Pick a point closer to the road.');
         if(!route.geometry?.coordinates || route.geometry.coordinates.length<2)throw new Error('Invalid route geometry.');
+        try{localStorage.setItem(key,JSON.stringify({timestamp:Date.now(),data:j}));}catch{}
         return j;
       }
       lastErr = new Error(j.message || 'No route found');
@@ -51,25 +54,29 @@ export async function fetchOsm(coords) {
   }
   pts.push(coords[coords.length - 1]);
   const ll = pts.map(p => p[0].toFixed(6) + ',' + p[1].toFixed(6)).join(',');
-  const key = 'osna-osm-v4-' + hash(ll);
+  const key = 'osna-osm-v5-' + hash(ll);
   try { const c = JSON.parse(localStorage.getItem(key)); if (c?.data && Date.now()-c.timestamp<86400000) return c.data; } catch { /* ignore */ }
 
   const hw = 'motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street|service|road';
-  const q = `[out:json][timeout:45];
-way(around:35,${ll})["highway"~"^(${hw})$"]->.w;
+  const south=Math.min(...coords.map(p=>p[0]))-.00045,north=Math.max(...coords.map(p=>p[0]))+.00045;
+  const west=Math.min(...coords.map(p=>p[1]))-.00065,east=Math.max(...coords.map(p=>p[1]))+.00065;
+  const box=[south,west,north,east].map(v=>v.toFixed(6)).join(',');
+  const area=(north-south)*111*(east-west)*111*Math.cos((north+south)/2*Math.PI/180);
+  const scope=area<8?box:'around:35,'+ll;
+  const q = `[out:json][timeout:6];
+way(${scope})["highway"~"^(${hw})$"]->.w;
 .w out body geom;
 (
-  node(w.w)(around:35,${ll})["highway"];
-  node(w.w)(around:35,${ll})["railway"];
-  node(w.w)(around:35,${ll})["crossing"];
-  node(around:25,${ll})["highway"~"^(speed_camera|bus_stop)$"];
-  node(around:40,${ll})["natural"="tree"];
+  node(w.w)(${scope})["highway"];
+  node(w.w)(${scope})["railway"];
+  node(w.w)(${scope})["crossing"];
+  node(${scope})["highway"~"^(speed_camera|bus_stop)$"];
 );
 out body;`;
   let lastErr;
   for (const url of OVERPASS) {
     try {
-      const r = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), signal: AbortSignal.timeout(25000) });
+      const r = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), signal: AbortSignal.timeout(7500) });
       if (!r.ok) { lastErr = new Error('Overpass ' + r.status); continue; }
       const j = await r.json();
       if (!Array.isArray(j.elements) || !j.elements.some(e=>e.type==='way'&&e.tags?.highway)) throw new Error('No road geometry returned');
