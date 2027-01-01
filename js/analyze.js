@@ -70,6 +70,21 @@ function nearestWay(ways, a, b) {
   return hit;
 }
 
+export function buildingFeatures(elements) {
+  const buildings=[];
+  for(const e of elements){
+    if(e.type!=='way'||!e.geometry||!e.tags?.building||e.geometry.length<4)continue;
+    const ring=e.geometry.map(p=>[p.lon,p.lat]);
+    const first=ring[0],last=ring.at(-1);
+    if(first[0]!==last[0]||first[1]!==last[1]||ring.flat().some(x=>!Number.isFinite(x)))continue;
+    const explicit=parseFloat(e.tags.height), levels=parseFloat(e.tags['building:levels']);
+    const height=clamp(Number.isFinite(explicit)&&explicit>1?explicit:Number.isFinite(levels)&&levels>0?levels*3.1:8.5,2.5,100);
+    const color=['#c9b8a5','#c1bbb0','#d3c8b8','#b9ac9c','#c9c4bb','#b7a08a'][Math.abs(Number(e.id)||0)%6];
+    buildings.push({type:'Feature',geometry:{type:'Polygon',coordinates:[ring]},properties:{height,color,estimated:!(explicit>1)&&!(levels>0)}});
+  }
+  return buildings;
+}
+
 export function buildModel(routeJson, osm, rng = Math.random) {
   const r = routeJson.routes[0];
   const coords = r.geometry.coordinates.map(c => [c[1], c[0]]);
@@ -78,18 +93,9 @@ export function buildModel(routeJson, osm, rng = Math.random) {
   let ids = r.legs[0].annotation && r.legs[0].annotation.nodes;
   if (!ids || ids.length !== N) ids = null;
 
-  const ways = [], buildings = [], tagged = new Map();
+  const ways = [], buildings = buildingFeatures(osm.elements), tagged = new Map();
   for (const e of osm.elements) {
     if (e.type === 'way' && e.geometry && e.tags?.highway && e.nodes) ways.push(e);
-    else if(e.type==='way'&&e.geometry&&e.tags?.building&&e.geometry.length>=4){
-      const ring=e.geometry.map(p=>[p.lon,p.lat]);
-      const first=ring[0],last=ring.at(-1);
-      if(first[0]!==last[0]||first[1]!==last[1])continue;
-      const explicit=parseFloat(e.tags.height), levels=parseFloat(e.tags['building:levels']);
-      const height=clamp(Number.isFinite(explicit)&&explicit>1?explicit:Number.isFinite(levels)&&levels>0?levels*3.1:8.5,2.5,100);
-      const color=['#c9b8a5','#c1bbb0','#d3c8b8','#b9ac9c','#c9c4bb','#b7a08a'][Math.abs(Number(e.id)||0)%6];
-      buildings.push({type:'Feature',geometry:{type:'Polygon',coordinates:[ring]},properties:{height,color,estimated:!(explicit>1)&&!(levels>0)}});
-    }
     else if (e.type === 'node' && e.tags) tagged.set(e.id, e);
   }
   const pair = new Map(), nodeWays = new Map();

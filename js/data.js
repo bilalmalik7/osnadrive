@@ -51,15 +51,13 @@ export async function fetchOsm(coords) {
   }
   pts.push(coords[coords.length - 1]);
   const ll = pts.map(p => p[0].toFixed(6) + ',' + p[1].toFixed(6)).join(',');
-  const key = 'osna-osm-v5-' + hash(ll);
+  const key = 'osna-osm-v4-' + hash(ll);
   try { const c = JSON.parse(localStorage.getItem(key)); if (c?.data && Date.now()-c.timestamp<86400000) return c.data; } catch { /* ignore */ }
 
   const hw = 'motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street|service|road';
   const q = `[out:json][timeout:45];
 way(around:35,${ll})["highway"~"^(${hw})$"]->.w;
 .w out body geom;
-way(around:65,${ll})["building"]["building"!="no"];
-out tags geom;
 (
   node(w.w)(around:35,${ll})["highway"];
   node(w.w)(around:35,${ll})["railway"];
@@ -71,7 +69,7 @@ out body;`;
   let lastErr;
   for (const url of OVERPASS) {
     try {
-      const r = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), signal: AbortSignal.timeout(55000) });
+      const r = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), signal: AbortSignal.timeout(25000) });
       if (!r.ok) { lastErr = new Error('Overpass ' + r.status); continue; }
       const j = await r.json();
       if (!Array.isArray(j.elements) || !j.elements.some(e=>e.type==='way'&&e.tags?.highway)) throw new Error('No road geometry returned');
@@ -102,4 +100,21 @@ export async function reverseName(p) {
     const a = j.address || {};
     return {name:[a.road, a.house_number,a.city||a.town||a.village].filter(Boolean).join(' ') || j.display_name?.split(',')[0] || 'Map point',country:a.country_code};
   } catch { return {name:'Map point',country:null}; }
+}
+
+export async function fetchBuildings(coords) {
+  const lat=coords.map(p=>p[0]),lon=coords.map(p=>p[1]), margin=.0012;
+  const south=Math.min(...lat)-margin,north=Math.max(...lat)+margin,west=Math.min(...lon)-margin,east=Math.max(...lon)+margin;
+  const area=(north-south)*111*(east-west)*111*Math.cos((north+south)/2*Math.PI/180);
+  if(area>5 || area<=0)return [];
+  const key='osna-buildings-v1-'+hash([south,west,north,east].map(n=>n.toFixed(5)).join(','));
+  try{const c=JSON.parse(localStorage.getItem(key));if(c?.data&&Date.now()-c.timestamp<86400000)return c.data;}catch{}
+  const query=`[out:json][timeout:12];way["building"](${south},${west},${north},${east});out tags geom;`;
+  try{
+    const r=await fetch(OVERPASS[0],{method:'POST',body:'data='+encodeURIComponent(query),signal:AbortSignal.timeout(16000)});
+    if(!r.ok)return [];
+    const j=await r.json();const data=Array.isArray(j.elements)?j.elements:[];
+    if(data.length)try{localStorage.setItem(key,JSON.stringify({timestamp:Date.now(),data}));}catch{}
+    return data;
+  }catch{return [];}
 }

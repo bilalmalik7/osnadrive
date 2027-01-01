@@ -121,11 +121,7 @@ export class Renderer {
     const roads = roadSurface(model);
     this.map.getSource('practice-roads').setData(roads.surface);
     this.map.getSource('practice-curbs').setData(roads.curb);
-    const buildings=model.buildings||[];
-    this.map.getSource('practice-buildings').setData({type:'FeatureCollection',features:buildings});
-    for(const b of this.baseBuildings||[]){
-      try { this.map.setPaintProperty(b.id,'fill-extrusion-opacity',buildings.length?['interpolate',['linear'],['zoom'],16.3,1,16.5,0]:b.opacity); } catch{}
-    }
+    this.setScenery(model.buildings||[]);
     this.map.getSource('route').setData({ type: 'Feature', geometry: { type: 'LineString', coordinates: model.coords.map(c => [c[1], c[0]]) } });
     // lane band split into one-way / two-way runs
     const feats = [];
@@ -183,6 +179,13 @@ export class Renderer {
       this.addMarker(el, local(at.p, at.brg, 0, side(d) + 0.6), d);
     }
     this.declutter();
+  }
+
+  setScenery(buildings){
+    this.map.getSource('practice-buildings')?.setData({type:'FeatureCollection',features:buildings});
+    for(const b of this.baseBuildings||[]){
+      try { this.map.setPaintProperty(b.id,'fill-extrusion-opacity',buildings.length?['interpolate',['linear'],['zoom'],16.3,1,16.5,0]:b.opacity); } catch{}
+    }
   }
 
   // painted road markings along the route, following German practice

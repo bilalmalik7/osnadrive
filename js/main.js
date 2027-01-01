@@ -1,6 +1,6 @@
 // App wiring: planner UI, lesson loop, HUD, thoughts, quiz, voice.
-import { fetchRoute, fetchOsm, searchPlace, reverseName } from './data.js';
-import { buildModel } from './analyze.js';
+import { fetchRoute, fetchOsm, fetchBuildings, searchPlace, reverseName } from './data.js';
+import { buildModel, buildingFeatures } from './analyze.js';
 import { World } from './sim.js';
 import { Renderer } from './render.js';
 import { thoughtFor, QUIZ, RULES, speedSign, TITLES } from './content.js';
@@ -129,11 +129,15 @@ async function plan() {
     const coords = route.routes[0].geometry.coordinates.map(c => [c[1], c[0]]);
     pinEls.from?.setLngLat(coords[0].slice().reverse());
     pinEls.to?.setLngLat(coords.at(-1).slice().reverse());
-    const osm = await fetchOsm(coords);
+    let osm, limited=false;
+    try{osm=await fetchOsm(coords);}catch(err){console.warn('OSM detail unavailable; routed geometry only',err);osm={elements:[]};limited=true;}
     const model = buildModel(route, osm);
+    model.limited=limited;
     S.model = model;
     R.setRoute(model);
     showSummary(model);
+    // Scenery can arrive later; do not replan or jump the active camera.
+    if(!limited) fetchBuildings(coords).then(elements=>{if(S.model!==model)return;const buildings=buildingFeatures(elements);if(buildings.length){model.buildings=buildings;R.setScenery(buildings);}}).catch(()=>{});
     $('controls').classList.remove('hidden');
     if (innerWidth <= 900) collapsePlanner(true);
     S.world = null;
@@ -158,7 +162,7 @@ function showSummary(m) {
       <div class="stat"><b>${turns.filter(t => t.dir === 'right').length}</b><span>Right turns</span></div>
       <div class="stat"><b>${c(['roundabout'])}</b><span>Roundabouts</span></div>
       <div class="stat"><b>${Math.round(m.matched * 100)}%</b><span>OSM road match</span></div>
-    </div><div class="hint">Mapped width coverage: ${Math.round(m.measured * 100)}%. Other widths and some limits are estimated; not a surveyed road model.</div>`;
+    </div><div class="hint">${m.limited?'Detailed road data temporarily unavailable. Route geometry only; signals and signs may be missing. ':''}Mapped width coverage: ${Math.round(m.measured * 100)}%. Other widths and some limits are estimated; not a surveyed road model.</div>`;
 }
 
 // ---------------- lesson ----------------
@@ -305,7 +309,7 @@ function showRules() {
 
 function updateScore() {
   if(S.world?.manual) {
-    $('score').innerHTML=`<span class="score-title">Practice score</span><strong class="score-number">${S.world.practice.points}<small>/100</small></strong><span class="score-note">${S.world.practice.passed} successful checks${S.quiz.total ? ' · Quiz '+S.quiz.right+'/'+S.quiz.total : ''}</span>`;
+    $('score').innerHTML=`<span class="score-title">Practice score${S.model?.limited?' · limited data':''}</span><strong class="score-number">${S.world.practice.points}<small>/100</small></strong><span class="score-note">${S.world.practice.passed} successful checks${S.quiz.total ? ' · Quiz '+S.quiz.right+'/'+S.quiz.total : ''}</span>`;
     return;
   }
   $('score').innerHTML = S.quiz.total ? `❓ Quiz ${S.quiz.right}/${S.quiz.total}` : `🚘 Traffic: ${['off', 'light', 'normal', 'busy'][S.density]}`;

@@ -85,3 +85,11 @@ test('OSM building footprints are kept separate from road matching',()=>{
  assert.equal(m.roadWays.length,1);assert.equal(m.buildings.length,1);
  assert.ok(Math.abs(m.buildings[0].properties.height-9.3)<.001);
 });
+test('route-only fallback still generates a driveable surface and estimated limits',()=>{
+ const m=buildModel(route,{elements:[]},()=>.5);
+ assert.equal(m.matched,0); assert.equal(m.seg[0].speedMapped,false);
+ assert.ok(roadSurface(m).surface.features.length);
+ const input=inputState(),w=new World(m,{density:0,manual:true,input});
+ input.throttle=true;for(let i=0;i<200;i++)w.step(.04);
+ assert.equal(w.practice.points,100);
+});
