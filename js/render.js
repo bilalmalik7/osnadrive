@@ -4,7 +4,7 @@ import { SIGNS, speedSign, TITLES } from './content.js';
 import { Scene3D } from './three3d.js';
 import { routeOverlayVisible, sceneTargetVisible } from './scene-visibility.js';
 import { roadSurface, laneCenter, cycleLaneLayout } from './road.js';
-import { cameraGeometry, lanePaintPlan, lanePaintIntervals } from './visual-geometry.js';
+import { cameraGeometry, cameraOptionsMatch, lanePaintPlan, lanePaintIntervals } from './visual-geometry.js';
 
 const STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 const M_PER_PX0 = lat => 40075016.7 * Math.cos(lat * D2R) / 512; // metres per px at zoom 0
@@ -402,7 +402,7 @@ export class Renderer {
     if(typeof map.calculateCameraOptionsFromCameraLngLatAltRotation==='function'){
       try{
         const options=map.calculateCameraOptionsFromCameraLngLatAltRotation(eye,cfg.eyeHeight,this.camBrg,cfg.pitch);
-        if(Number.isFinite(options.zoom)&&options.zoom<=map.getMaxZoom()){
+        if(cameraOptionsMatch(options,cfg,map.getMaxZoom())){
           map.jumpTo(options);
           this.s3d.cameraPosition=maplibregl.MercatorCoordinate.fromLngLat(eye,cfg.eyeHeight);
           return;
@@ -410,6 +410,10 @@ export class Renderer {
       }catch(err){console.warn('Precise camera placement unavailable; using approximate placement',err);}
     }
     map.jumpTo({center:[cfg.target[1],cfg.target[0]],zoom:cfg.zoom,pitch:cfg.pitch,bearing:this.camBrg});
+    // The fallback is a metric perspective approximation of the same flat
+    // scene. Reject quizzes if the actual map did not accept its framing.
+    if(Math.abs(map.getZoom()-cfg.zoom)<.05&&Math.abs(map.getPitch()-cfg.pitch)<.1)
+      this.s3d.cameraPosition=maplibregl.MercatorCoordinate.fromLngLat(eye,cfg.eyeHeight);
   }
 
   overview() {

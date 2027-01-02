@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {cameraGeometry,vehicleVisualScale,lanePaintPlan,lanePaintIntervals} from '../js/visual-geometry.js';
+import {cameraGeometry,cameraOptionsMatch,vehicleVisualScale,lanePaintPlan,lanePaintIntervals} from '../js/visual-geometry.js';
 import {hav,bearing} from '../js/geo.js';
 import {cycleLaneLayout} from '../js/road.js';
 
@@ -40,4 +40,13 @@ test('Lane paint avoids unresolved main-road junction areas but not tiny drivewa
  const model={segAt:()=>({width:8}),junctions:[{dist:10,maxSide:0},{dist:35,maxSide:3},{dist:42,maxSide:4},{dist:80,maxSide:2}]};
  assert.deepEqual(lanePaintIntervals(model,0,100),[[0,30],[47,75],[85,100]]);
  assert.deepEqual(lanePaintIntervals(model,34,41),[]);
+});
+
+test('camera solver rejects a city-scale zoom or wrong target in street view',()=>{
+ const c=cameraGeometry('driver',[52.27,8.04],0,0,800);
+ const valid={center:[c.target[1],c.target[0]],zoom:c.zoom,pitch:c.pitch};
+ assert.equal(cameraOptionsMatch(valid,c),true);
+ assert.equal(cameraOptionsMatch({...valid,zoom:13},c),false);
+ assert.equal(cameraOptionsMatch({...valid,center:[8.3,52.4]},c),false);
+ assert.equal(cameraOptionsMatch({...valid,pitch:40},c),false);
 });

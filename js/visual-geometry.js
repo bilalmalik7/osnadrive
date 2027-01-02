@@ -1,6 +1,6 @@
 // Pure rendering geometry. These dimensions depict the simulation model, not
 // surveyed road paint or a specific vehicle manufacturer model.
-import {clamp, D2R, local, move} from './geo.js';
+import {clamp, D2R, local, move, hav} from './geo.js';
 import {cycleLaneLayout} from './road.js';
 
 // MapLibre's perspective camera is approximately 1.5 viewport heights away
@@ -21,6 +21,16 @@ export function cameraGeometry(mode,p,vehicleHeading,viewHeading,viewportHeight)
   const metres0=40075016.7*Math.cos(p[0]*D2R)/512;
   const zoom=clamp(Math.log2(metres0/mpp),3,24);
   return {eye,target,zoom,pitch:cfg.pitch,eyeHeight:cfg.dist*Math.cos(cfg.pitch*D2R)};
+}
+
+// Fail closed if MapLibre's solver returns city-scale or another inconsistent
+// result. The metric fallback uses the same camera target, zoom and pitch.
+export function cameraOptionsMatch(options,geometry,maxZoom=24){
+  const c=options?.center;
+  const center=Array.isArray(c)?[c[1],c[0]]:c&&[c.lat,c.lng];
+  return Number.isFinite(options?.zoom)&&options.zoom<=maxZoom&&Math.abs(options.zoom-geometry.zoom)<.65
+    &&center?.every(Number.isFinite)&&hav(center,geometry.target)<8
+    &&Number.isFinite(options.pitch)&&Math.abs(options.pitch-geometry.pitch)<2;
 }
 
 // Scale the displayed footprint to the lengths used by the collision/routing
