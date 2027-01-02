@@ -1,10 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
 import {routeOverlayVisible,sceneTargetVisible} from '../js/scene-visibility.js';
-const renderSource=readFileSync(new URL('../js/render.js',import.meta.url),'utf8');
-const chaseView=renderSource.match(/chase:\s*\{\s*pitch:\s*(\d+(?:\.\d+)?),\s*dist:\s*([\d.]+),\s*fwd:\s*(-?[\d.]+)\s*\}/);
-const driverView=renderSource.match(/driver:\s*\{\s*pitch:\s*(\d+(?:\.\d+)?),\s*dist:\s*([\d.]+),\s*fwd:\s*(-?[\d.]+)\s*\}/);
+import {cameraGeometry} from '../js/visual-geometry.js';
+import {hav,bearing} from '../js/geo.js';
 test('scene target gate accounts for navigation HUD and label clearance',()=>{
  const nav={left:680,right:1100,top:18,bottom:114};
  assert.equal(sceneTargetVisible({x:930,y:130},1792,1032,[nav]),false);
@@ -20,17 +18,18 @@ test('Driver view hides route guidance painted over the road, while other views 
  assert.equal(routeOverlayVisible('driver'),false);
  for(const camera of ['chase','drone','top','free'])assert.equal(routeOverlayVisible(camera),true);
 });
-test('Chase keeps its framing while moving modestly from overhead toward the road',()=>{
- assert.ok(chaseView,'Chase camera config should remain explicit');
- const [,pitch,dist,fwd]=chaseView.map(Number);
- assert.ok(90-pitch>=25&&90-pitch<=30,'camera should retain a shallow angle above the road');
- assert.equal(dist,56,'keep the tested Chase framing distance');
- assert.equal(fwd,-38,'keep the existing road look-ahead');
+test('Chase framing is behind and above the car, with target on the travel axis ahead',()=>{
+ const car=[52.27,8.04],camera=cameraGeometry('chase',car,0,0,800);
+ assert.ok(camera.pitch>=60&&camera.pitch<80);
+ assert.ok(camera.eyeHeight>=10&&camera.eyeHeight<20);
+ assert.ok(camera.eye[0]<car[0]&&camera.target[0]>car[0]);
+ assert.ok(hav(car,camera.eye)>25&&hav(car,camera.eye)<35);
 });
-test('Driver view looks farther along the road from a lower, more realistic eye line',()=>{
- assert.ok(driverView,'Driver camera config should remain explicit');
- const [,pitch,dist,fwd]=driverView.map(Number);
- assert.ok(pitch>=78&&pitch<=84,'driver view should face forward rather than down at the car');
- assert.ok(dist>=24&&dist<=34,'driver view should show enough road for anticipation');
- assert.ok(fwd>=1,'driver camera should look ahead of the vehicle');
+test('Driver view has an approximate car-height eye and points forward',()=>{
+ const car=[52.27,8.04],camera=cameraGeometry('driver',car,0,0,800);
+ assert.ok(camera.pitch>=80&&camera.pitch<=85);
+ assert.ok(camera.eyeHeight>=1.3&&camera.eyeHeight<=1.8);
+ assert.ok(camera.eye[0]>car[0]&&camera.eye[1]<car[1]);
+ assert.ok(hav(camera.eye,camera.target)>16&&hav(camera.eye,camera.target)<19);
+ assert.ok(Math.abs(bearing(camera.eye,camera.target))<.01);
 });
