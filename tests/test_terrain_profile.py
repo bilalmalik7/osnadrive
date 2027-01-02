@@ -8,6 +8,7 @@ import copy
 import subprocess
 import sys
 import json
+import gzip
 
 import numpy as np
 from osgeo import gdal, osr
@@ -136,6 +137,28 @@ class TerrainProfileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"route length"):
             terrain.make_stations([(0.,0.),(0.,0.)],5)
     
+    def test_publisher_metadata_datum_and_identifier(self):
+        path = self.raster()
+        xml = """<metadaten>
+        <KACHELNAME>dgm</KACHELNAME><AKTUALITAET>2023-06-04</AKTUALITAET>
+        <GENAUIGKEIT>0.3</GENAUIGKEIT><LOS>L2301</LOS>
+        <KOORDINATENREFERENZSYSTEM_LAGE>ETRS89_UTM32</KOORDINATENREFERENZSYSTEM_LAGE>
+        <KOORDINATENREFERENZSYSTEM_HOEHE>DE_DHHN2016_NH</KOORDINATENREFERENZSYSTEM_HOEHE>
+        </metadaten>"""
+        metadata = path.with_suffix(".xml")
+        metadata.write_text(xml)
+        p = self.profile(tiles=[terrain.Tile(path)])
+        entry = p["source"]["files"][0]
+        self.assertEqual(entry["verticalDatumEvidence"], "publisher_sidecar")
+        self.assertEqual(entry["publisherMetadata"]["acquisitionDate"], "2023-06-04")
+        self.assertEqual(entry["publisherMetadata"]["reportedAccuracyM"], .3)
+        metadata.write_text(xml.replace("DE_DHHN2016_NH","wrong_datum"))
+        with self.assertRaisesRegex(ValueError, "CRS/datum mismatch"):
+            terrain.Tile(path)
+        metadata.write_text(xml.replace("<KACHELNAME>dgm","<KACHELNAME>other"))
+        with self.assertRaisesRegex(ValueError, "identifier mismatch"):
+            terrain.Tile(path)
+
     def test_missing_annotation_means_unknown_structure(self):
         b = self.bundle()
         b["routing"]["routes"][0]["legs"] = []
@@ -144,19 +167,25 @@ class TerrainProfileTests(unittest.TestCase):
                             for s in p["samples"]))
 
     def test_cli_writes_new_output_and_wont_overwrite(self):
-        route = self.root / "route.json"
-        route.write_text(json.dumps(self.bundle()))
-        output = self.root / "profile.json"
+        route = self.root / "route.json.gz"
+        with gzip.open(route, "wt", encoding="utf-8") as f:
+            json.dump(self.bundle(), f)
+        output = self.root / "profile.json.gz"
         command = [sys.executable,str(SCRIPT),"--route",str(route),"--dgm",str(self.raster()),
                    "--output",str(output),"--source-url",PROVENANCE["source_url"],
                    "--retrieved",PROVENANCE["retrieved"],"--attribution",PROVENANCE["attribution"],
                    "--licence",PROVENANCE["licence"],"--vertical-datum","DHHN2016","--height-unit","m"]
         result = subprocess.run(command,capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stderr)
-        self.assertEqual(json.loads(output.read_text())["sampleCount"], self.profile()["sampleCount"])
+        self.assertEqual(json.loads(gzip.decompress(output.read_bytes()))["sampleCount"], self.profile()["sampleCount"])
         repeated = subprocess.run(command,capture_output=True,text=True)
         self.assertEqual(repeated.returncode,1)
         self.assertIn("new separate file", repeated.stderr)
+        second = self.root / "profile2.json.gz"
+        command[command.index("--output")+1] = str(second)
+        retried = subprocess.run(command,capture_output=True,text=True)
+        self.assertEqual(retried.returncode,0,retried.stderr)
+        self.assertEqual(output.read_bytes(), second.read_bytes())
 
 
 if __name__ == "__main__":

@@ -1,22 +1,84 @@
 // Shared geometry for map surfaces, lane positions and vehicle poses.
 // OSM widths are metres when explicitly specified; otherwise these are estimates.
 import { bearing, angDiff, local, clamp, hav, box } from './geo.js';
+const oneWay = tags => ['yes','1','-1','true'].includes(tags.oneway)||tags.junction==='roundabout'||tags.highway==='motorway';
+const laneCount = (tags, oneway=oneWay(tags)) => {
+  const lanes=Number(tags.lanes);
+  return Number.isInteger(lanes)&&lanes>=1&&lanes<=10?lanes:oneway||tags.highway==='service'?1:2;
+};
+const parseMetres = v => /^\d+(?:\.\d+)?(?:\s*m)?$/i.test(String(v??'').trim()) ? parseFloat(v) : NaN;
+// OSM left/right tags refer to the direction of the way, not the routed car.
+// Side-specific tags supersede both/generic tags; contraflow occupies space
+// even when it cannot supply a cyclist traveling in the learner's direction.
+function taggedCycleLane(tags, side){
+  const generic=tags.cycleway;
+  const defaultSide=tags.oneway==='-1'?'left':'right';
+  const fallback=!oneWay(tags)||side===defaultSide?generic:undefined;
+  const kind=tags['cycleway:'+side]??tags['cycleway:both']??fallback;
+  if(!['lane','exclusive'].includes(kind))return null;
+  const raw=parseMetres(tags['cycleway:'+side+':width']??tags['cycleway:both:width']??tags['cycleway:width']);
+  const measured=Number.isFinite(raw)&&raw>=.6&&raw<=4;
+  return {width:measured?raw:1.7,measured,direction:tags['cycleway:'+side+':oneway']??tags['cycleway:both:oneway']??tags['cycleway:oneway']};
+}
 export function roadWidth(tags = {}) {
-  const text = String(tags.width || tags['width:carriageway'] || '').trim();
-  const measured = /^\d+(?:\.\d+)?(?:\s*m)?$/i.test(text) ? parseFloat(text) : NaN;
+  const measured=parseMetres(tags.width||tags['width:carriageway']);
   if (Number.isFinite(measured) && measured >= 2 && measured <= 35) return { metres: measured, measured: true };
-  const lanes = Number(tags.lanes);
-  const one = ['yes','1','-1','true'].includes(tags.oneway) || tags.junction === 'roundabout' || tags.highway === 'motorway';
   const base = /motorway|trunk|primary|secondary|tertiary/.test(tags.highway || '') ? 3.4 : 3.0;
-  const count = Number.isFinite(lanes) && lanes >= 1 && lanes <= 10 ? lanes : one || tags.highway === 'service' ? 1 : 2;
-  return { metres: clamp(count * base, 3.1, 34), measured: false };
+  const count=laneCount(tags);
+  // lanes=* counts motor lanes, not painted lanes for bicycles.
+  const extra=(taggedCycleLane(tags,'left')?.width||0)+(taggedCycleLane(tags,'right')?.width||0);
+  return { metres: clamp(Math.max(3.1,count*base)+extra,3.1,35), measured:false };
+}
+export function cycleLaneLayout(seg){
+  const tags=seg.tags||{}, width=seg.width||roadWidth(tags).metres, fwd=seg.fwd!==false;
+  const count=Number.isInteger(seg.lanes)&&seg.lanes>0?seg.lanes:laneCount(tags,seg.oneway??oneWay(tags));
+  const l=taggedCycleLane(tags,fwd?'left':'right'),r=taggedCycleLane(tags,fwd?'right':'left');
+  // A measured total width must never be inflated. If only cycle widths are
+  // estimated, use remaining space conservatively, retaining uncertainty.
+  const explicit=(l?.measured?l.width:0)+(r?.measured?r.width:0);
+  const estimated=(l&&!l.measured?l.width:0)+(r&&!r.measured?r.width:0);
+  const available=Math.max(0,width-count*2.15-explicit);
+  const scale=estimated?Math.min(1,available/estimated):1;
+  const leftWidth=l?(l.measured?l.width:Math.max(.6,l.width*scale)):0;
+  const rightWidth=r?(r.measured?r.width:Math.max(.6,r.width*scale)):0;
+  const motorLeft=-width/2+leftWidth,motorRight=width/2-rightWidth;
+  const left=l?{...l,width:leftWidth,outer:-width/2,inner:motorLeft,center:(-width/2+motorLeft)/2}:null;
+  const right=r?{...r,width:rightWidth,inner:motorRight,outer:width/2,center:(motorRight+width/2)/2}:null;
+  return {left,right,motorLeft,motorRight,motorWidth:Math.max(0,motorRight-motorLeft),lanes:count,
+    constrained:scale<1||motorRight-motorLeft<count*2.15};
 }
 export function laneCenter(seg, oncoming = false) {
-  const w = seg.width || roadWidth(seg.tags).metres;
-  const lanes = seg.lanes > 0 ? seg.lanes : seg.oneway ? 1 : 2;
-  if(lanes===1)return 0;
-  if (seg.oneway) return lanes > 1 ? Math.max(0, w / 2 - w / lanes / 2) : 0;
-  return (oncoming ? -1 : 1) * Math.max(0, w / 2 - w / Math.max(2, lanes) / 2);
+  const layout=cycleLaneLayout(seg),{motorLeft,motorRight,motorWidth,lanes}=layout;
+  if(lanes===1||motorWidth<=0)return (motorLeft+motorRight)/2;
+  const halfLane=motorWidth/lanes/2;
+  if(seg.oneway)return motorRight-halfLane;
+  return oncoming ? motorLeft+halfLane : motorRight-halfLane;
+}
+// Keep route-assistance from jumping laterally at abrupt mapped width changes.
+// Narrowing is anticipated before the boundary; widening is not borrowed
+// from the future. Interpolate targets geographically rather than by frames.
+export function routeLaneLayout(model,d,oncoming=false,window=25){
+  const seg=model.segAt(d), current=cycleLaneLayout(seg);
+  let motorLeft=current.motorLeft,motorRight=current.motorRight;
+  const line=model.line;
+  if(!line?.cum||!model.seg?.length||!(window>0))return {...current,target:laneCenter(seg,oncoming)};
+  const i=line.idx(d),sign=oncoming?-1:1;
+  // Look in the vehicle's travel direction for narrower cross-sections.
+  for(let k=i+sign;k>=0&&k<model.seg.length;k+=sign){
+    const boundary=oncoming?line.cum[k+1]:line.cum[k];
+    const gap=Math.max(0,(boundary-d)*sign);
+    if(gap>window)break;
+    const upcoming=cycleLaneLayout(model.seg[k]), weight=1-gap/window;
+    motorLeft=Math.max(motorLeft,current.motorLeft+(upcoming.motorLeft-current.motorLeft)*weight);
+    motorRight=Math.min(motorRight,current.motorRight+(upcoming.motorRight-current.motorRight)*weight);
+  }
+  // Weighted look-ahead means the target starts moving toward the next lane
+  // before the curve or lane merge, while the actual bounds stay on asphalt.
+  const forward=d+sign*Math.min(12,window*.5);
+  const target=laneCenter(model.segAt(forward),oncoming)*.5+laneCenter(seg,oncoming)*.5;
+  if(motorLeft>motorRight){motorLeft=current.motorLeft;motorRight=current.motorRight;}
+  return {...current,motorLeft,motorRight,motorWidth:motorRight-motorLeft,
+    target:clamp(target,motorLeft,motorRight)};
 }
 // Only render sidewalks/cycleways from explicit tags or separately mapped paths.
 export function sidewalkSides(tags={}){
@@ -30,16 +92,14 @@ export function sidewalkSides(tags={}){
 }
 // The painted lane, spawning and question eligibility must use the same tags.
 export function hasRightCycleLane(seg){
-  const tags=seg.tags||{},side=seg.fwd?'right':'left';
-  const lane=tags['cycleway:'+side]??tags['cycleway:both']??tags.cycleway;
-  const direction=tags['cycleway:'+side+':oneway']??tags['cycleway:both:oneway'];
-  return ['lane','exclusive'].includes(lane)&&tags.bicycle!=='no'&&
-    !(direction==='-1'&&seg.fwd)&&!(['yes','1','true'].includes(direction)&&!seg.fwd);
+  const tags=seg.tags||{},fwd=seg.fwd!==false, lane=cycleLaneLayout(seg).right;
+  return !!lane&&tags.bicycle!=='no'&&
+    !(lane.direction==='-1'&&fwd)&&!(['yes','1','true'].includes(lane.direction)&&!fwd);
 }
 export function laneMarkingOffsets(seg){
   if(seg.tags?.lane_markings==='no'||!Number.isInteger(seg.lanes)||seg.lanes<2||seg.lanes>10)return [];
-  const width=seg.width||6;
-  return Array.from({length:seg.lanes-1},(_,i)=>-width/2+(i+1)*width/seg.lanes);
+  const {motorLeft,motorWidth}=cycleLaneLayout(seg);
+  return Array.from({length:seg.lanes-1},(_,i)=>motorLeft+(i+1)*motorWidth/seg.lanes);
 }
 // Smooth heading and position at vertices in a small window. The route distance
 // remains the OSRM distance; corners are rounded by at most a few metres.

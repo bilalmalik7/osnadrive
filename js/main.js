@@ -8,6 +8,7 @@ import { angDiff, clamp } from './geo.js';
 import { inputState } from './practice.js';
 import { examModel, examResult } from './exam.js';
 import { loadCityRoute } from './city-pack.js';
+import { loadTerrain, terrainSummary } from './terrain.js';
 import { hasRightCycleLane } from './road.js';
 import { quizContext } from './quiz-context.js';
 
@@ -153,6 +154,10 @@ async function plan() {
     S.model = S.baseModel = model;
     R.setRoute(model);
     showSummary(model);
+    if(cityPack)loadTerrain(cityPack).then(terrain=>{
+      if(!terrain||version!==planVersion||S.baseModel!==model)return;
+      model.terrain=terrain;if(!S.running)showSummary(model);
+    });
     if(!cityPack)fetchOsm(coords).then(osm=>{
       if(version!==planVersion||S.baseModel!==model||S.running)return;
       const detailed=buildModel(route,osm);detailed.limited=detailed.matched<.75;
@@ -186,8 +191,25 @@ function showSummary(m) {
     </div><div class="hint">${m.cityPackVersion?'Local reference-city route package. ':''}${m.detailsPending?'Detailed signs are loading in the background. You can already drive. ':m.limited?'Detailed road data temporarily unavailable. Route geometry only; signals and signs may be missing. ':''}Mapped width coverage: ${Math.round(m.measured * 100)}% · mapped speed coverage: ${Math.round((m.speedCoverage||0)*100)}%. Other widths and some limits are estimated; not a surveyed road model.</div>`;
   if(m.cityPackSources?.length){
     const source=document.createElement('div');source.className='hint';
-    source.textContent='Data: '+m.cityPackSources.map(s=>s.attribution+' · '+s.licence).join(' | ');
+    source.textContent='Data: '+[...new Set(m.cityPackSources.map(s=>s.attribution+' · '+s.licence))].join(' | ');
     $('summary').appendChild(source);
+  }
+  if(m.terrain){
+    const stats=terrainSummary(m.terrain);
+    if(stats){
+      const panel=document.createElement('section');panel.className='terrain-panel';
+      const title=document.createElement('strong');title.textContent='Mapped terrain elevation';panel.append(title);
+      const range=document.createElement('div');range.className='terrain-range';range.textContent=`${stats.min.toFixed(1)}–${stats.max.toFixed(1)} m NHN`;panel.append(range);
+      const canvas=document.createElement('canvas');canvas.width=700;canvas.height=120;canvas.setAttribute('role','img');canvas.setAttribute('aria-label','Terrain elevation along route: '+range.textContent);panel.append(canvas);
+      const ctx=canvas.getContext('2d');if(ctx){
+        const y=s=>104-(s.terrainElevationM-stats.min)/Math.max(.5,stats.max-stats.min)*85;
+        ctx.lineWidth=3;ctx.strokeStyle='#168779';ctx.beginPath();let started=false;
+        for(const s of m.terrain.samples){if(s.terrainSampleStatus!=='bilinear'||s.terrainElevationM===null){started=false;continue;}const x=8+s.stationM/m.terrain.lengthM*684; if(started)ctx.lineTo(x,y(s));else ctx.moveTo(x,y(s));started=true;}ctx.stroke();
+      }
+      const hint=document.createElement('div');hint.className='hint';hint.textContent=`${Math.round(stats.coverage*100)}% sampled terrain · LGLN DGM1. Ground elevation only; road deck and vehicle grade not verified.`;panel.append(hint);
+      const credit=document.createElement('a');credit.href='https://creativecommons.org/licenses/by/4.0/';credit.target='_blank';credit.rel='noopener';credit.className='hint';credit.textContent=m.terrain.source.attribution;panel.append(credit);
+      $('summary').append(panel);
+    }
   }
 }
 
@@ -324,12 +346,12 @@ function checkSceneQuiz(w){
     // (not enough to merely have its data record in the world).
     if(!R.showQuizActor(w,context.actor,q.key))continue;
     S.asked.add(q.key);S.pendingQuiz=S.pendingQuiz.filter(x=>x.key!==q.key);
-    askQuiz(q.key,q.thought);return;
+    askQuiz(q.key,q.thought,context.actor);return;
   }
 }
 
-function askQuiz(key, th) {
-  const q = QUIZ[key];
+function askQuiz(key, th, actor) {
+  const q = key==='right'&&actor?.sharesMotorLane?{...QUIZ.right,q:'You plan to turn right. The cyclist ahead is continuing straight.',a:['Keep a safe distance and let the cyclist continue','Overtake and turn immediately in front of the cyclist','Honk to make the cyclist stop']}:QUIZ[key];
   resetInput(false); S.paused = true;
   $('btnPlay').textContent='▶ Continue';
   $('modal').classList.add('quiz-scene');

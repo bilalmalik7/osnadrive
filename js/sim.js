@@ -1,12 +1,16 @@
 // Traffic simulation: the learner car (ego), other cars, oncoming traffic,
 // cross traffic, pedestrians, cyclists, traffic lights and level crossings.
-import { local, move, clamp, Line, angDiff } from './geo.js';
-import { laneCenter, routePose, hasRightCycleLane } from './road.js';
+import { local, move, clamp, Line, angDiff, hav } from './geo.js';
+import { laneCenter, routePose, hasRightCycleLane, cycleLaneLayout, routeLaneLayout } from './road.js';
 import { PracticeScore, driverStep, inputState } from './practice.js';
 
 const COLORS = ['#e8e8e8', '#222831', '#b71c1c', '#9e9e9e', '#0d47a1', '#2e7d32', '#f5f5f5', '#4e342e', '#37474f', '#c62828', '#fbc02d', '#546e7a'];
 const SHIRTS = ['#e53935', '#1e88e5', '#43a047', '#fdd835', '#8e24aa', '#fb8c00', '#00897b', '#3949ab'];
 const pick = a => a[Math.floor(Math.random() * a.length)];
+function armSegment(arm,incoming){
+  const tags=arm.tags||{},fwd=incoming?!arm.outward:!!arm.outward;
+  return {tags,fwd,width:arm.width,lanes:Number(tags.lanes)||0,oneway:['yes','1','-1','true'].includes(tags.oneway)||tags.junction==='roundabout'||tags.highway==='motorway'};
+}
 
 export class World {
   constructor(model, opts) {
@@ -46,7 +50,7 @@ export class World {
       id: this.nid++, lane, d, v: o.v || 0, a: 0, len: o.len || 4.3 + Math.random() * 0.5, wid: 1.82,
       color: o.color || pick(COLORS), driver: o.driver ?? true, shirt: pick(SHIRTS),
       aggr: o.aggr || 0.92 + Math.random() * 0.12, cleared: new Set(), wait: 0, blink: 0,
-      lat: laneCenter(this.m.segAt(d),lane === 'onc'), despawnAt: o.despawnAt ?? Infinity, kind: 'car', brake: false,
+      lat: routeLaneLayout(this.m,d,lane==='onc').target, despawnAt: o.despawnAt ?? Infinity, kind: 'car', brake: false,
     };
     this.vehicles.push(v);
     return v;
@@ -62,7 +66,29 @@ export class World {
     if (tt < s.G + s.Y + s.R) return 'red';
     return 'redyellow';
   }
-  busy(h) { return this.agents.some(a => a.hz === h.id && a.s < a.passS); }
+  // Side-street cars waiting for their own right of way do not occupy the
+  // crossing once the learner's light is green. Cars already inside always win.
+  busy(h) {
+    return this.agents.some(a => {
+      if(a.s>=a.passS)return false;
+      if(a.hz!==h.id&&!(a.crossAt!==undefined&&h.j&&Math.abs(a.crossAt-h.j.dist)<8))return false;
+      return !(a.crossSignal&&(!h.sig||this.sig(h)!=='red')&&a.s<=a.entryS+.01);
+    });
+  }
+  redRemaining(h) {
+    if(this.sig(h)!=='red')return 0;
+    const s=h.sig, cycle=s.G+s.Y+s.R+s.RY;
+    return s.G+s.Y+s.R-(this.t+s.off)%cycle;
+  }
+  crossingOccupied(a,h) {
+    const at=a.crossAt,clear=a.crossClear;
+    return this.vehicles.some(v=> {
+      if(v.lane==='onc')return v.d-v.len/2<at+clear&&v.d+v.len/2>at-clear;
+      // A stopped car behind its own line is not inside the crossroads;
+      // don't hold cross traffic forever at a signal tagged on the junction.
+      return v.d+v.len/2>h.stopDist+.45&&v.d-v.len/2<at+clear;
+    });
+  }
 
   // --------------- controllers ---------------
   ctrlFwd(v, leader) {
@@ -130,6 +156,13 @@ export class World {
       if (this.t < this.holdUntil) consider(d, 'start', null);
       consider(m.total, 'arrive', null);
     }
+    // Follow a cyclist sharing the motor lane before its mapped straight-through
+    // path leaves this route; no imaginary overtaking through the actor.
+    for(const a of this.agents){
+      if(!a.sharesMotorLane||a.s>=a.turnS)continue;
+      const at=a.routeStart+a.s,g=at-d;
+      if(g>0&&g<80){tv=Math.min(tv,Math.max(0,(g-2.6)/1.5)+a.v*.35);consider(at-2.6+a.v*a.v/7,'bike',a);}
+    }
     if (leader) {
       const gap = leader.d - leader.len / 2 - d, s0 = 2.6, T = 1.5;
       if (gap < 80) {
@@ -146,8 +179,13 @@ export class World {
     const m = this.m, d = v.d - v.len / 2; // front bumper (driving towards smaller d)
     let tv = m.profileAt(d) * v.aggr, stopAt = -Infinity;
     for (const h of m.hazards) {
-      if (h.type !== 'signal') continue;
-      const sp = (h.j ? h.j.dist : h.stopDist + 9) + 9;
+      const inside=this.agents.find(a=>a.hz===h.id&&a.crossAt!==undefined&&a.s>a.entryS&&a.s<a.passS);
+      if(h.type==='zebra'&&this.busy(h)||inside){
+        const at=inside?inside.crossAt+inside.crossClear+1:h.dist+4;
+        if(at<=d+.5&&at>=d-170)stopAt=Math.max(stopAt,at);
+      }
+      if (h.type !== 'signal'&&h.type!=='pedsignal') continue;
+      const sp = (h.j ? h.j.dist : h.stopDist + 9) + Math.max(9,(m.segAt(h.dist).width||6)/2+4.5);
       if (sp > d + 0.5 || sp < d - 170) continue;
       const st = this.sig(h), g = d - sp;
       if (st === 'green' || (st === 'yellow' && v.v > 2 && g < v.v * v.v / 7 + 0.5)) continue;
@@ -167,23 +205,37 @@ export class World {
 
   // --------------- spawning ---------------
   spawnCross(h, armBrg, opts = {}) {
-    // Spawn only on mapped junction arms; never create phantom cross streets.
+    // Use mapped incoming AND legal outgoing side arms; never silently merge
+    // onto the learner route, invent an exit, or run against a one-way tag.
     const arms=h.j?.side || [];
-    const arm=arms.filter(a=>a.inflow&&a.path?.length>1).sort((a,b)=>Math.abs(angDiff(armBrg,a.brg))-Math.abs(angDiff(armBrg,b.brg)))[0];
-    if(!arm||Math.abs(angDiff(armBrg,arm.brg))>30)return;
-    const incoming=new Line(arm.path);
-    const sp=opts.v||7.5+Math.random()*2.5;
-    const d0=Math.min(incoming.total, opts.eta?clamp(sp*opts.eta,15,65):45);
-    if(d0<10)return;
-    const inPoints=incoming.slice(0,d0).reverse();
-    const m=this.m,j=h.j;
-    const out=arms.filter(a=>a!==arm&&a.path?.length>1).sort((a,b)=>Math.abs(angDiff(arm.brg+180,a.brg))-Math.abs(angDiff(arm.brg+180,b.brg)))[0];
-    const after=out?new Line(out.path).slice(0,40):m.line.slice(j.dist,Math.min(m.total,j.dist+35));
-    const points=[...inPoints,...after.slice(1)];
-    const path=new Line(points);
-    if(path.total<d0+5)return;
-    this.agents.push({ id:this.nid++,kind:'car',hz:h.id,armBrg:arm.brg,path,s:0,L:path.total,v:sp,
-      passS:Math.min(path.total,d0+6),delay:0,len:4.4,wid:1.82,color:pick(COLORS),shirt:pick(SHIRTS),driver:true });
+    const arm=arms.filter(a=>a.inflow&&a.carAllowed!==false&&a.path?.length>1).sort((a,b)=>Math.abs(angDiff(armBrg,a.brg))-Math.abs(angDiff(armBrg,b.brg)))[0];
+    if(!arm||Math.abs(angDiff(armBrg,arm.brg))>30)return false;
+    const j=h.j,m=this.m;
+    const out=arms.filter(a=>a!==arm&&a.carAllowed!==false&&a.outflow===true&&a.path?.length>1&&Math.abs(angDiff(arm.brg+180,a.brg))<=45)
+      .sort((a,b)=>Math.abs(angDiff(arm.brg+180,a.brg))-Math.abs(angDiff(arm.brg+180,b.brg)))[0];
+    if(!out)return false; // no verified straight-through motor-vehicle exit
+    // One active cross-road vehicle per small junction region. This is a
+    // conservative reservation, not a lane-network/turn-conflict solver.
+    if(this.agents.some(a=>a.kind==='car'&&a.crossAt!==undefined&&Math.abs(a.crossAt-j.dist)<30&&a.s<a.L))return false;
+    const incoming=new Line(arm.path), outgoing=new Line(out.path);
+    const sp=Math.min(opts.v||7.5+Math.random()*2.5,arm.speedMps||Infinity,out.speedMps||Infinity);
+    const clear=Math.max(6,(m.segAt(j.dist).width||6)/2+3.5);
+    const d0=Math.min(incoming.total,opts.eta?clamp(sp*opts.eta,clear+4,65):45);
+    if(d0<clear+2||outgoing.total<clear+3)return false;
+    const inPoints=incoming.slice(0,d0).reverse(), after=outgoing.slice(0,40);
+    const path=new Line([...inPoints,...after.slice(1)]);
+    const entryS=Math.max(0,d0-clear), passS=Math.min(path.total,d0+clear);
+    const crossSignal=h.type==='signal'&&!!h.sig;
+    // Do not launch a new car if it cannot clear within the simulated red phase.
+    if(crossSignal&&this.redRemaining(h)<passS/sp+1)return false;
+    const a={id:this.nid++,kind:'car',hz:h.id,armBrg:arm.brg,path,s:0,L:path.total,v:sp,
+      crossAt:j.dist,crossClear:clear,crossSignal,entryS,passS,junctionS:d0,
+      lateralIn:laneCenter(armSegment(arm,true)),lateralOut:laneCenter(armSegment(out,false)),delay:0,len:4.4,wid:1.82,
+      color:pick(COLORS),shirt:pick(SHIRTS),driver:true};
+    // Reject overlapping spawn locations across even different junctions.
+    if(this.agents.some(b=>b.kind==='car'&&hav(this.agentPose(a).p,this.agentPose(b).p)<8))return false;
+    this.agents.push(a);
+    return true;
   }
   spawnPed(h, eta = 6) {
     const side = Math.random() < 0.5 ? 1 : -1;
@@ -199,16 +251,18 @@ export class World {
     if(!j)return false;
     const incoming=m.segAt(Math.max(0,j.dist-8));
     if(incoming.tags.bicycle==='no'||incoming.hw?.startsWith('motorway'))return false;
-    const arm=j.side.filter(a=>a.path?.length>1&&Math.abs(angDiff(j.inBrg,a.brg))<30)
+    const arm=j.side.filter(a=>a.bikeAllowed!==false&&a.bikeOutflow!==false&&a.path?.length>1&&Math.abs(angDiff(j.inBrg,a.brg))<30)
       .sort((a,b)=>Math.abs(angDiff(j.inBrg,a.brg))-Math.abs(angDiff(j.inBrg,b.brg)))[0];
     if(!arm)return false;
     const start=Math.max(0,j.dist-23),before=m.line.slice(start,j.dist);
     const after=new Line(arm.path);
     if(after.total<8)return false;
     const path=new Line([...before,...after.slice(0,Math.min(34,after.total)).slice(1)]);
+    const cycleLane=hasRightCycleLane(incoming)?cycleLaneLayout(incoming).right:null;
+    if(!cycleLane&&this.vehicles.some(v=>v.lane!=='onc'&&Math.abs(v.d-start)<(v.len/2+3)))return false;
     this.agents.push({id:this.nid++,kind:'bike',hz:t.id,path,routeStart:start,s:0,L:path.total,v:5,
-      passS:Math.min(path.total,j.dist-start+6),delay:0,straightThrough:true,
-      lateral:Math.max(.35,(incoming.width||6)/2-.6),color:'#e4ae20'});
+      passS:Math.min(path.total,j.dist-start+6),turnS:j.dist-start,delay:0,straightThrough:true,
+      sharesMotorLane:!cycleLane,lateral:cycleLane?.center??laneCenter(incoming),color:'#e4ae20'});
     return true;
   }
   spawnSignalBike(h){
@@ -220,7 +274,7 @@ export class World {
     const stopS=Math.max(0,h.stopDist-start-1);
     this.agents.push({id:this.nid++,kind:'bike',hz:h.id,path,routeStart:start,s:0,L:path.total,v:4.7,
       passS:Math.min(path.total,stopS+8),delay:0,signalId:h.id,stopS,
-      lateral:Math.max(.4,(seg.width||6)/2-.75),color:'#e4ae20'});
+      lateral:cycleLaneLayout(seg).right.center,color:'#e4ae20'});
     return true;
   }
 
@@ -306,24 +360,33 @@ export class World {
     onc.forEach((v, i) => ctl.set(v, this.ctrlOnc(v, onc[i + 1])));
 
     let manualPrev = e.d, steering = {lane:false,edge:false};
-    for (const v of this.vehicles) {
+    // Leaders advance first; trailing cars can then respect the leaders' new
+    // bumper positions. The controller's smooth braking remains the primary
+    // following behavior, with a final geometric minimum-gap guard.
+    const leaders=new Map();
+    for(const lane of [fwd,onc])lane.forEach((v,i)=>leaders.set(v,lane[i+1]));
+    for (const v of [...fwd].reverse().concat([...onc].reverse())) {
       const c = ctl.get(v), prev = v.d;
+      const bikeStop=v.lane==='onc'?Infinity:this.agents.reduce((d,a)=>{
+        const at=a.routeStart+a.s;
+        return a.sharesMotorLane&&a.s<a.turnS&&at>=v.d ? Math.min(d,at-v.len/2-2) : d;
+      },Infinity);
       if(v===e && this.manual){
         if(this.input.cruise&&!this.input.brake){
           const priorSpeed=v.v;
           // Even a small positive target must be reachable near a stop or
           // destination: a deadband of 0.4 m/s could stall creep forever.
-          steering=driverStep(v,{...this.input,throttle:c.tv>v.v,brake:false},dt,m.segAt(v.d));
+          steering=driverStep(v,{...this.input,throttle:c.tv>v.v,brake:false},dt,m.segAt(v.d),routeLaneLayout(m,v.d));
           v.v=Math.min(v.v,Math.max(0,c.tv));
           if(c.stopAt<Infinity&&v.d+v.v*dt>c.stopAt&&v.d<=c.stopAt){v.d=c.stopAt;v.v=0;}
           v.a=(v.v-priorSpeed)/dt;
           v.brake=v.a<-.6||v.v<.05;
-        }else steering=driverStep(v,this.input,dt,m.segAt(v.d));
-        const leader=fwd[fwd.indexOf(v)+1];
-        const maxD=leader ? leader.d-leader.len/2-v.len/2-1.6 : Infinity;
+        }else steering=driverStep(v,this.input,dt,m.segAt(v.d),routeLaneLayout(m,v.d));
+        const leader=leaders.get(v);
+        const maxD=Math.min(leader?leader.d-leader.len/2-v.len/2-1.6:Infinity,bikeStop);
         let next=v.d+v.v*dt;
         if(next>maxD){
-          if(v.v>1.5)this.practice.penalty('gap-'+leader.id,'Emergency assist: unsafe following distance',10);
+          if(v.v>1.5)this.practice.penalty('gap-'+(leader?.id??'bike'),'Emergency assist: unsafe following distance',10);
           next=Math.max(v.d,maxD);v.v=0;v.brake=true;v.a=-6.5;
         }
         const end=m.total-v.len/2;
@@ -345,18 +408,39 @@ export class World {
         v.d += v.v * dt;
         if (c.stopAt < Infinity && c.tv === 0 && v.d > c.stopAt && prev <= c.stopAt + 0.01) { v.d = Math.max(prev, c.stopAt); v.v = 0; }
       }
-      v.brake = a < -0.6 || (v.v < 0.05 && c.tv < 0.1);
+      const leader=leaders.get(v);
+      let guarded=false;
+      if(leader){
+        const sep=(leader.len+v.len)/2+1.6;
+        if(v.lane==='onc'&&v.d<leader.d+sep){v.d=Math.min(prev,leader.d+sep);guarded=true;}
+        else if(v.lane!=='onc'&&v.d>leader.d-sep){v.d=Math.max(prev,leader.d-sep);guarded=true;}
+      }
+      if(v.lane!=='onc'&&v.d>bikeStop){v.d=Math.max(prev,bikeStop);guarded=true;}
+      if(guarded){v.v=0;v.a=-6.5;}
+      v.brake = guarded || a < -0.6 || (v.v < 0.05 && c.tv < 0.1);
       v.reason = c.reason; v.why = c.rh;
-      const sg = m.segAt(v.d);
-      const lat = laneCenter(sg,v.lane === 'onc');
-      v.lat += clamp(lat - v.lat, -1.2 * dt, 1.2 * dt);
+      const layout=routeLaneLayout(m,v.d,v.lane==='onc'), half=v.wid/2+.1;
+      const lo=layout.motorLeft+half,hi=layout.motorRight-half;
+      const lat=lo<=hi?clamp(layout.target,lo,hi):(lo+hi)/2;
+      v.lat+=clamp(lat-v.lat,-1.2*dt,1.2*dt);
+      // Anticipate narrowing, but if source road is narrower than the car or
+      // speed leaves insufficient room, retain markup bounds as best effort.
+      const actual=cycleLaneLayout(m.segAt(v.d));
+      const actualLo=actual.motorLeft+half, actualHi=actual.motorRight-half;
+      v.lat=actualLo<=actualHi?clamp(v.lat,actualLo,actualHi):(actualLo+actualHi)/2;
     }
     for (const a of this.agents) {
       const before=a.s;
       if(a.delay>0){a.delay-=dt;a.motionV=0;continue;}
       const signal=a.signalId&&m.hazards.find(h=>h.id===a.signalId);
-      if(signal&&a.s<=a.stopS&&this.sig(signal)!=='green')a.s=Math.min(a.stopS,a.s+a.v*dt);
-      else a.s+=a.v*dt;
+      const activeCross=signal&&this.agents.some(b=>b.hz===signal.id&&b.crossAt!==undefined&&b.s>b.entryS&&b.s<b.passS);
+      if(signal&&a.s<=a.stopS&&(this.sig(signal)!=='green'||activeCross))a.s=Math.min(a.stopS,a.s+a.v*dt);
+      else if(a.crossAt!==undefined&&a.s<=a.entryS){
+        const h=m.hazards.find(h=>h.id===a.hz);
+        const redBlocked=a.crossSignal&&(!h||this.redRemaining(h)<(a.passS-a.entryS)/a.v+1);
+        if(!h||redBlocked||this.crossingOccupied(a,h))a.s=Math.min(a.entryS,a.s+a.v*dt);
+        else a.s+=a.v*dt;
+      }else a.s+=a.v*dt;
       a.motionV=dt>0?(a.s-before)/dt:0;
     }
     this.agents = this.agents.filter(a => a.s < a.L);
@@ -428,7 +512,14 @@ export class World {
     return routePose(this.m.line,v.d,v.lat,v.lane === 'onc');
   }
   agentPose(a) {
-    if(a.path)return routePose(a.path,a.s,a.lateral??1.35);
+    if(a.path){
+      let lateral=a.lateral??1.35;
+      if(a.crossAt!==undefined){
+        const f=clamp((a.s-a.junctionS+4)/8,0,1);
+        lateral=a.lateralIn*(1-f)+a.lateralOut*f;
+      }
+      return routePose(a.path,a.s,lateral);
+    }
     if(a.routeStart!==undefined){const d=a.routeStart+a.s;return routePose(this.m.line,d,Math.max(0,(this.m.segAt(d).width||6)/2-.5));}
     return { p: move(a.p0, a.brg, a.s), h: a.brg };
   }

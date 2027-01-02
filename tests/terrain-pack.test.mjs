@@ -1,0 +1,21 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {gunzipSync} from 'node:zlib';
+import {validateTerrain,terrainSummary,loadTerrain} from '../js/terrain.js';
+const ids=['neumarkt-westerberg','westerberg-neumarkt'];
+for(const id of ids)test(`real official terrain matches ${id}, without pretending to verify road height`,async()=>{
+ const routeBytes=await readFile(new URL(`../data/osnabrueck/routes/${id}.json.gz`,import.meta.url));
+ const terrainBytes=await readFile(new URL(`../data/osnabrueck/terrain/${id}.json.gz`,import.meta.url));
+ const pack=JSON.parse(gunzipSync(routeBytes)),terrain=JSON.parse(gunzipSync(terrainBytes));
+ assert.equal(await validateTerrain(terrain,pack),terrain);
+ assert.equal(terrainSummary(terrain).coverage,1);
+ assert.ok(terrainSummary(terrain).min>50&&terrainSummary(terrain).max<100);
+ assert.equal(terrain.roadDeckVerifiedSamples,0);
+ const result=await loadTerrain(pack,{fetcher:async()=>new Response(terrainBytes)});
+ assert.equal(result.routeId,id);
+ const wrong=structuredClone(pack);wrong.routing.routes[0].geometry.coordinates[0][0]+=.001;
+ await assert.rejects(validateTerrain(terrain,wrong),/geometry mismatch/);
+ const fabricated=structuredClone(terrain);fabricated.samples[0].roadDeckVerified=true;
+ await assert.rejects(validateTerrain(fabricated,pack),/Invalid terrain samples/);
+});

@@ -2,7 +2,7 @@
 import { box, local, move, hav, lerpAng, D2R, clamp } from './geo.js';
 import { SIGNS, speedSign, TITLES } from './content.js';
 import { Scene3D } from './three3d.js';
-import { roadSurface, laneCenter, laneMarkingOffsets, hasRightCycleLane } from './road.js';
+import { roadSurface, laneCenter, laneMarkingOffsets, cycleLaneLayout } from './road.js';
 
 const STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 const M_PER_PX0 = lat => 40075016.7 * Math.cos(lat * D2R) / 512; // metres per px at zoom 0
@@ -200,7 +200,7 @@ export class Renderer {
       polys.push({ type: 'Feature', properties: c ? { c } : {}, geometry: { type: 'Polygon', coordinates: [box(at.p, at.brg, x1, x2, y1, y2)] } });
     };
     for (const h of model.hazards) {
-      const w = halfW(h.stopDist), y1 = two(h.stopDist) ? 0.15 : -w + 0.2, y2 = w - 0.2;
+      const w = halfW(h.stopDist), layout=cycleLaneLayout(model.segAt(h.stopDist)), y1 = two(h.stopDist) ? Math.max(layout.motorLeft,(layout.motorLeft+layout.motorRight)/2)+.15 : layout.motorLeft+.2, y2=layout.motorRight-.2;
       if (h.type === 'signal' || h.type === 'pedsignal' || h.type === 'stop') rect(h.stopDist, -0.5, 0, y1, y2);
       if (h.type === 'give_way' && !h.inferred) for (let y = y1; y < y2 - 0.3; y += 0.75) rect(h.stopDist, -0.5, 0, y, y + 0.5);
       if (h.type === 'zebra') for (let y = -w + 0.3; y < w - 0.3; y += 1.0) rect(h.dist, -2, 2, y, y + 0.5);
@@ -222,18 +222,19 @@ export class Renderer {
     };
     const L = (coords, props) => lines.push({ type: 'Feature', properties: props, geometry: { type: 'LineString', coordinates: coords } });
     // main roads have lane and edge lines; residential streets usually have none
-    for (const r of runs(s => (s.rank >= 3 && !s.rb && s.tags.lane_markings !== 'no' && (s.lanes >= 2 || s.tags.lane_markings === 'yes') ? (s.oneway ? 'one' : 'two') + '|' + (parseFloat(s.tags.width) || 0) + '|' + (s.lanes || 0) : null))) {
-      const s = r.s, w = (s.width || 6) / 2;
+    for (const r of runs(s => (s.rank >= 3 && !s.rb && s.tags.lane_markings !== 'no' && (s.lanes >= 2 || s.tags.lane_markings === 'yes') ? (s.oneway ? 'one' : 'two') + '|' + s.width + '|' + (s.lanes || 0)+'|'+JSON.stringify(cycleLaneLayout(s)) : null))) {
+      const s = r.s, layout=cycleLaneLayout(s);
       for(const off of laneMarkingOffsets(s)) L(r.coords,{k:'dash',w:.12,off});
-      L(r.coords, { k: 'solid', w: 0.15, off: w - 0.25 });
-      L(r.coords, { k: 'solid', w: 0.15, off: -(w - 0.25) });
+      L(r.coords, { k: 'solid', w: 0.15, off: layout.motorRight - 0.15 });
+      L(r.coords, { k: 'solid', w: 0.15, off: layout.motorLeft + 0.15 });
     }
-    // painted bike lanes on the right
-    const bike = s => hasRightCycleLane(s) ? 'bike' : null;
-    for (const r of runs(bike)) {
-      const w = (r.s.width || 6) / 2;
-      L(r.coords, { k: 'bike', w: 1.5, off: w - 0.9 });
-      L(r.coords, { k: 'solid', w: 0.2, off: w - 1.7 });
+    // Both mapped cycle reserves use exactly the same geometry as vehicle placement.
+    for (const side of ['left','right']) for(const r of runs(s=>{
+      const lane=cycleLaneLayout(s)[side];return lane?JSON.stringify(lane):null;
+    })){
+      const lane=cycleLaneLayout(r.s)[side];
+      L(r.coords,{k:'bike',w:Math.max(.3,lane.width-.12),off:lane.center});
+      L(r.coords,{k:'solid',w:.14,off:lane.inner});
     }
     this.map.getSource('marks').setData({ type: 'FeatureCollection', features: polys });
     this.map.getSource('marklines').setData({ type: 'FeatureCollection', features: lines });
@@ -341,8 +342,9 @@ export class Renderer {
       if(w>900?(screen.x<50||screen.x>w-420||screen.y<80||screen.y>h-150):(screen.x<30||screen.x>w-30||screen.y<60||screen.y>h*.55))return false;
       const label=actor?.kind==='bike'?'Cyclist':actor?.kind==='ped'?'Pedestrian':actor?.kind==='car'||actor?.lane?'Car':key==='signal'||key==='pedsignal'||key==='redsignal'?'Traffic signal':key==='zebra'?'Crossing':'Observe here';
       this.clearQuizActor();
-      const el=document.createElement('div');el.className='quiz-actor';el.textContent=label;
-      this.quizMarker=new maplibregl.Marker({element:el,anchor:'bottom',offset:[0,-15]}).setLngLat([p[1],p[0]]).addTo(this.map);
+      const el=document.createElement('div');el.className='quiz-actor';
+      const badge=document.createElement('span');badge.className='quiz-actor-label';badge.textContent=label;el.append(badge);
+      this.quizMarker=new maplibregl.Marker({element:el,anchor:'center'}).setLngLat([p[1],p[0]]).addTo(this.map);
       return true;
     }catch(err){console.warn('Unable to highlight scene target',err);return false;}
   }
@@ -351,7 +353,7 @@ export class Renderer {
     const map = this.map, H = map.getCanvas().clientHeight || 800;
     const cfg = {
       driver: { pitch: 73, dist: 1.8 / Math.cos(73 * D2R), fwd: 0.3 },
-      chase: { pitch: 50, dist: 40, fwd: -30 },
+      chase: { pitch: 58, dist: 32, fwd: -23 },
       drone: { pitch: 42, dist: 110, fwd: -58 },
       top: { pitch: 0, dist: 190, fwd: 0 },
     }[mode];

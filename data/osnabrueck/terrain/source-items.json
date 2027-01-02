@@ -1,0 +1,350 @@
+[
+  {
+    "id": "dgm1_32_434_5793_1_ni_2023",
+    "bbox": [
+      8.0322803,
+      52.2833968,
+      8.0471334,
+      52.2925052
+    ],
+    "type": "Feature",
+    "links": [
+      {
+        "rel": "collection",
+        "type": "application/json",
+        "href": "https://dgm.stac.lgln.niedersachsen.de/collections/dgm1"
+      },
+      {
+        "rel": "parent",
+        "type": "application/json",
+        "href": "https://dgm.stac.lgln.niedersachsen.de/collections/dgm1"
+      },
+      {
+        "rel": "root",
+        "type": "application/json",
+        "href": "https://dgm.stac.lgln.niedersachsen.de/"
+      },
+      {
+        "rel": "self",
+        "type": "application/geo+json",
+        "href": "https://dgm.stac.lgln.niedersachsen.de/collections/dgm1/items/dgm1_32_434_5793_1_ni_2023"
+      }
+    ],
+    "assets": {
+      "dgm1-tif": {
+        "href": "https://dgm1.s3.eu-de.cloud-object-storage.appdomain.cloud/L2301/Vollkacheln/dgm1_32_434_5793_1_ni_2023.tif",
+        "type": "image/tiff; application=geotiff; profile=cloud-optimized",
+        "roles": [
+          "data"
+        ],
+        "title": "dgm-tif",
+        "description": "Digitales Gel\u00e4ndemodell 1m (DGM1)"
+      },
+      "dgm1-metadata": {
+        "href": "https://dgm1.s3.eu-de.cloud-object-storage.appdomain.cloud/L2301/Vollkacheln/dgm1_32_434_5793_1_ni_2023.xml",
+        "type": "text/plain",
+        "roles": [
+          "metadata"
+        ],
+        "title": "DGM1 Metadaten",
+        "description": "Metadaten f\u00fcr das Digitale Gel\u00e4ndemodell 1m (DGM1)"
+      }
+    },
+    "geometry": {
+      "type": "Polygon",
+      "coordinates": [
+        [
+          [
+            8.0322803,
+            52.2833968
+          ],
+          [
+            8.0322803,
+            52.2925052
+          ],
+          [
+            8.0471334,
+            52.2925052
+          ],
+          [
+            8.0471334,
+            52.2833968
+          ],
+          [
+            8.0322803,
+            52.2833968
+          ]
+        ]
+      ]
+    },
+    "collection": "dgm1",
+    "properties": {
+      "los": "L2301",
+      "datetime": "2023-06-04T00:00:00Z",
+      "genauigkeit": "0.3"
+    },
+    "stac_version": "1.0.0",
+    "stac_extensions": []
+  },
+  {
+    "id": "dgm1_32_434_5792_1_ni_2023",
+    "bbox": [
+      8.0324762,
+      52.2744075,
+      8.0473262,
+      52.2835159
+    ],
+    "type": "Feature",
+    "links": [
+      {
+        "rel": "collection",
+        "type": "application/json",
+        "href": "https://dgm.stac.lgln.niedersachsen.de/collections/dgm1"
+      },
+      {
+        "rel": "parent",
+        "type": "application/json",
+        "href": "https://dgm.stac.lgln.niedersachsen.de/collections/dgm1"
+      },
+      {
+        "rel": "root",
+        "type": "application/json",
+        "href": "https://dgm.stac.lgln.niedersachsen.de/"
+      },
+      {
+        "rel": "self",
+        "type": "application/geo+json",
+        "href": "https://dgm.stac.lgln.niedersachsen.de/collections/dgm1/items/dgm1_32_434_5792_1_ni_2023"
+      }
+    ],
+    "assets": {
+      "dgm1-tif": {
+        "href": "https://dgm1.s3.eu-de.cloud-object-storage.appdomain.cloud/L2301/Vollkacheln/dgm1_32_434_5792_1_ni_2023.tif",
+        "type": "image/tiff; application=geotiff; profile=cloud-optimized",
+        "roles": [
+          "data"
+        ],
+        "title": "dgm-tif",
+        "description": "Digitales Gel\u00e4ndemodell 1m (DGM1)"
+      },
+      "dgm1-metadata": {
+        "href": "https://dgm1.s3.eu-de.cloud-object-storage.appdomain.cloud/L2301/Vollkacheln/dgm1_32_434_5792_1_ni_2023.xml",
+        "type": "text/plain",
+        "roles": [
+          "metadata"
+        ],
+        "title": "DGM1 Metadaten",
+        "description": "Metadaten f\u00fcr das Digitale Gel\u00e4ndemodell 1m (DGM1)"
+      }
+    },
+    "geometry": {
+      "type": "Polygon",
+      "coordinates": [
+        [
+          [
+            8.0324762,
+            52.2744075
+          ],
+          [
+            8.0324762,
+            52.2835159
+          ],
+          [
+            8.0473262,
+            52.2835159
+          ],
+          [
+            8.0473262,
+            52.2744075
+          ],
+          [
+            8.0324762,
+            52.2744075
+          ]
+        ]
+      ]
+    },
+    "collection": "dgm1",
+    "properties": {
+      "los": "L2301",
+      "datetime": "2023-06-04T00:00:00Z",
+      "genauigkeit": "0.3"
+    },
+    "stac_version": "1.0.0",
+    "stac_extensions": []
+  },
+  {
+    "id": "dgm1_32_434_5791_1_ni_2023",
+    "bbox": [
+      8.032672,
+      52.2654182,
+      8.0475189,
+      52.2745266
+    ],
+    "type": "Feature",
+    "links": [
+      {
+        "rel": "collection",
+        "type": "application/json",
+        "href": "https://dgm.stac.lgln.niedersachsen.de/collections/dgm1"
+      },
+      {
+        "rel": "parent",
+        "type": "application/json",
+        "href": "https://dgm.stac.lgln.niedersachsen.de/collections/dgm1"
+      },
+      {
+        "rel": "root",
+        "type": "application/json",
+        "href": "https://dgm.stac.lgln.niedersachsen.de/"
+      },
+      {
+        "rel": "self",
+        "type": "application/geo+json",
+        "href": "https://dgm.stac.lgln.niedersachsen.de/collections/dgm1/items/dgm1_32_434_5791_1_ni_2023"
+      }
+    ],
+    "assets": {
+      "dgm1-tif": {
+        "href": "https://dgm1.s3.eu-de.cloud-object-storage.appdomain.cloud/L2301/Vollkacheln/dgm1_32_434_5791_1_ni_2023.tif",
+        "type": "image/tiff; application=geotiff; profile=cloud-optimized",
+        "roles": [
+          "data"
+        ],
+        "title": "dgm-tif",
+        "description": "Digitales Gel\u00e4ndemodell 1m (DGM1)"
+      },
+      "dgm1-metadata": {
+        "href": "https://dgm1.s3.eu-de.cloud-object-storage.appdomain.cloud/L2301/Vollkacheln/dgm1_32_434_5791_1_ni_2023.xml",
+        "type": "text/plain",
+        "roles": [
+          "metadata"
+        ],
+        "title": "DGM1 Metadaten",
+        "description": "Metadaten f\u00fcr das Digitale Gel\u00e4ndemodell 1m (DGM1)"
+      }
+    },
+    "geometry": {
+      "type": "Polygon",
+      "coordinates": [
+        [
+          [
+            8.032672,
+            52.2654182
+          ],
+          [
+            8.032672,
+            52.2745266
+          ],
+          [
+            8.0475189,
+            52.2745266
+          ],
+          [
+            8.0475189,
+            52.2654182
+          ],
+          [
+            8.032672,
+            52.2654182
+          ]
+        ]
+      ]
+    },
+    "collection": "dgm1",
+    "properties": {
+      "los": "L2301",
+      "datetime": "2023-06-04T00:00:00Z",
+      "genauigkeit": "0.3"
+    },
+    "stac_version": "1.0.0",
+    "stac_extensions": []
+  },
+  {
+    "id": "dgm1_32_433_5793_1_ni_2023",
+    "bbox": [
+      8.0176202,
+      52.2832758,
+      8.0324762,
+      52.292386
+    ],
+    "type": "Feature",
+    "links": [
+      {
+        "rel": "collection",
+        "type": "application/json",
+        "href": "https://dgm.stac.lgln.niedersachsen.de/collections/dgm1"
+      },
+      {
+        "rel": "parent",
+        "type": "application/json",
+        "href": "https://dgm.stac.lgln.niedersachsen.de/collections/dgm1"
+      },
+      {
+        "rel": "root",
+        "type": "application/json",
+        "href": "https://dgm.stac.lgln.niedersachsen.de/"
+      },
+      {
+        "rel": "self",
+        "type": "application/geo+json",
+        "href": "https://dgm.stac.lgln.niedersachsen.de/collections/dgm1/items/dgm1_32_433_5793_1_ni_2023"
+      }
+    ],
+    "assets": {
+      "dgm1-tif": {
+        "href": "https://dgm1.s3.eu-de.cloud-object-storage.appdomain.cloud/L2301/Vollkacheln/dgm1_32_433_5793_1_ni_2023.tif",
+        "type": "image/tiff; application=geotiff; profile=cloud-optimized",
+        "roles": [
+          "data"
+        ],
+        "title": "dgm-tif",
+        "description": "Digitales Gel\u00e4ndemodell 1m (DGM1)"
+      },
+      "dgm1-metadata": {
+        "href": "https://dgm1.s3.eu-de.cloud-object-storage.appdomain.cloud/L2301/Vollkacheln/dgm1_32_433_5793_1_ni_2023.xml",
+        "type": "text/plain",
+        "roles": [
+          "metadata"
+        ],
+        "title": "DGM1 Metadaten",
+        "description": "Metadaten f\u00fcr das Digitale Gel\u00e4ndemodell 1m (DGM1)"
+      }
+    },
+    "geometry": {
+      "type": "Polygon",
+      "coordinates": [
+        [
+          [
+            8.0176202,
+            52.2832758
+          ],
+          [
+            8.0176202,
+            52.292386
+          ],
+          [
+            8.0324762,
+            52.292386
+          ],
+          [
+            8.0324762,
+            52.2832758
+          ],
+          [
+            8.0176202,
+            52.2832758
+          ]
+        ]
+      ]
+    },
+    "collection": "dgm1",
+    "properties": {
+      "los": "L2301",
+      "datetime": "2023-06-04T00:00:00Z",
+      "genauigkeit": "0.3"
+    },
+    "stac_version": "1.0.0",
+    "stac_extensions": []
+  }
+]

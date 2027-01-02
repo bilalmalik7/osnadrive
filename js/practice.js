@@ -1,23 +1,27 @@
 // Route-assisted driving and transparent, simulation-only scoring.
 import { clamp } from './geo.js';
-import { laneCenter } from './road.js';
+import { laneCenter, cycleLaneLayout } from './road.js';
 import { stepLongitudinal } from './vehicle-physics.js';
 export const inputState = () => ({ throttle:false, brake:false, left:false, right:false, signal:0 });
-export function driverStep(v, input, dt, seg) {
+export function driverStep(v, input, dt, seg, layout=cycleLaneLayout(seg)) {
   const braking = input.brake;
   const physics=stepLongitudinal(v.v,input,dt,{grade:seg.grade??0});
   v.a=physics.acceleration;v.v=Math.max(0,physics.speed);
   const direction = Number(input.right) - Number(input.left);
-  const targetLane = laneCenter(seg);
-  const outer = Math.max(.25,(seg.width || 6)/2 - v.wid/2 - .15);
-  const offset = (v.manualOffset || 0) + direction * Math.min(1.7,v.v*.18)*dt;
-  const centered = direction ? offset : offset * Math.exp(-dt*.75);
-  const requested = targetLane + centered;
-  v.manualOffset = clamp(requested,-outer,outer)-targetLane;
-  v.lat = targetLane + v.manualOffset;
+  const targetLane = layout.target??laneCenter(seg);
+  const half=(v.wid||1.82)/2+.15;
+  const lo=layout.motorLeft+half, hi=layout.motorRight-half;
+  const previous=Number.isFinite(v.lat)?v.lat:targetLane;
+  const offset=previous-targetLane;
+  // Rate-limit automatic recentering at changes to lane count/width instead of
+  // resetting to the next segment's nominal lane coordinate in a single frame.
+  const delta=direction ? direction*Math.min(1.7,v.v*.18)*dt : clamp(-offset,-1.2*dt,1.2*dt);
+  const requested=previous+delta;
+  v.lat=lo<=hi?clamp(requested,lo,hi):targetLane;
+  v.manualOffset=v.lat-targetLane;
   v.blink = input.signal;
   v.brake = braking || v.v < .05;
-  return { edge: Math.abs(requested)>outer+.02, lane: Math.abs(v.manualOffset)>.85 };
+  return {edge:!!direction&&(requested<lo-.02||requested>hi+.02),lane:!!direction&&Math.abs(v.manualOffset)>.85};
 }
 export class PracticeScore {
   constructor(report=()=>{}) {

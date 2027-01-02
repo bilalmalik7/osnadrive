@@ -107,13 +107,22 @@ export function quizContext(world,key,event={}){
       const bike=(world.agents||[]).find(a=>{
         if(a.kind!=='bike'||a.straightThrough!==true||a.hz!==t.id||!actualAgent(a)||!finite(a.v)||a.v<.5||!closeActor(world,a,36))return false;
         const d=routeDistance(a);
-        if(finite(d))return d>=t.dist-40&&d<=t.dist+2&&d-e.d>=-12;
+        if(finite(d)){
+          if(d<t.dist-40||d>t.dist+2||d-e.d<-12)return false;
+          // A cyclist sharing the motor lane is ahead, not necessarily beside
+          // the learner; require separation and use the distinct question text.
+          if(a.sharesMotorLane)return d-e.d>(e.len??4)/2+1;
+          const pos=actorPosition(world,a), at=m.line?.at(d);
+          if(!pos||!validPoint(at?.p)||!finite(at.brg))return false;
+          const lateral=Math.sin(angDiff(at.brg,bearing(at.p,pos))*Math.PI/180)*hav(at.p,pos);
+          return lateral>(e.lat??0)+.35;
+        }
         // A straight-through path is eligible when its actor is still at
         // the conflict point. Spawning must explicitly confirm a mapped straight-through path.
         const pos=actorPosition(world,a), turn=t.p||m.line?.at(t.dist)?.p;
         return Boolean(pos&&validPoint(turn)&&hav(pos,turn)<=28);
       });
-      return bike?accept('Live cyclist on the right at this turn',bike):reject('No nearby cyclist at this turn');
+      return bike?accept(bike.sharesMotorLane?'Live cyclist ahead at this turn':'Live cyclist on the right at this turn',bike):reject('No nearby cyclist at this turn');
     }
     const before=roadAt(m,t.dist-4);
     if(before.oneway||m.oneway?.(t.dist-4)===true)return reject('Approach has no mapped opposing lane');

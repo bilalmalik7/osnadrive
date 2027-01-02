@@ -130,3 +130,13 @@ test('red-signal cycling question requires the actual cyclist waiting at this pa
  assert.equal(action(fixture({h,state:'red',agents:[{...a,s:5}]}),'signalbike',ev(h)).ready,false);
  assert.equal(action(fixture({h,state:'red'}),'redsignal',ev(h)).ready,true);
 });
+
+test('right-turn question distinguishes cyclist ahead in shared lane from cyclist on the right',()=>{
+ const ahead=bike({sharesMotorLane:true,pos:line.at(80).p});
+ let w=fixture({agents:[ahead]});
+ assert.match(action(w,'right',w.m.turns[0]).reason,/ahead/);
+ w=fixture({agents:[bike({sharesMotorLane:true,routeStart:74})]});
+ assert.equal(action(w,'right',w.m.turns[0]).ready,false);
+ w=fixture({agents:[bike({pos:local(line.at(80).p,0,0,-2)})]});
+ assert.equal(action(w,'right',w.m.turns[0]).ready,false);
+});

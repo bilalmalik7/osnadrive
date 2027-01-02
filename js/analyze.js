@@ -33,6 +33,20 @@ export function parseLimit(tags, fwd) {
   return 50;
 }
 
+// Vehicle-specific access takes precedence over general access. Conditional or
+// destination-only restrictions remain unresolved: don't spawn background cars there.
+function armAccess(tags, keys){
+  const value=keys.map(k=>tags[k]).find(v=>v!==undefined);
+  if(keys.some(k=>tags[k+':conditional']))return false;
+  return value===undefined||['yes','permissive','designated'].includes(value);
+}
+function wayDirection(tags){
+  const ow=tags.oneway;
+  if(['no','0','false'].includes(ow))return 0;
+  if(ow==='-1')return -1;
+  if(['yes','1','true'].includes(ow)||tags.junction==='roundabout'||tags.highway==='motorway')return 1;
+  return 0;
+}
 function mkSeg(hit) {
   const tags = hit ? hit.w.tags : {};
   const hw = tags.highway || 'road';
@@ -46,7 +60,7 @@ function mkSeg(hit) {
     tags, hw, fwd, limit, vdrive, width: width.metres, measuredWidth: width.measured, speedMapped, matched: !!hit,
     rank: RANK[hw] ?? 2,
     name: tags.name || tags.ref || '',
-    oneway: ['yes', '1', '-1'].includes(tags.oneway) || tags.junction === 'roundabout' || tags.junction === 'circular' || hw.startsWith('motorway'),
+    oneway: wayDirection(tags)!==0 || tags.junction === 'circular' || hw.startsWith('motorway'),
     rb: tags.junction === 'roundabout' || tags.junction === 'circular',
     living: hw === 'living_street',
     lanes: +tags.lanes || 0,
@@ -180,8 +194,11 @@ export function buildModel(routeJson, osm, rng = Math.random) {
       for (const { w, k } of list) {
         const rk = RANK[w.tags.highway];
         if (rk === undefined || rk < 1) continue;
-        if (['private', 'no'].includes(w.tags.access)) continue;
-        const ow = w.tags.oneway;
+        const carAllowed=armAccess(w.tags,['motorcar','motor_vehicle','vehicle','access']);
+        const bikeAllowed=armAccess(w.tags,['bicycle','vehicle','access'])&&!w.tags.highway.startsWith('motorway');
+        if(!carAllowed&&!bikeAllowed)continue;
+        const dir=wayDirection(w.tags);
+        const bikeDir=wayDirection({...w.tags,oneway:w.tags['oneway:bicycle']??w.tags.oneway});
         for (const nb of [k - 1, k + 1]) {
           if (nb < 0 || nb >= w.nodes.length) continue;
           const nid = w.nodes[nb];
@@ -190,13 +207,15 @@ export function buildModel(routeJson, osm, rng = Math.random) {
           const brg = bearing(p, [g.lat, g.lon]);
           if (Math.abs(angDiff(brg, backBrg)) < 20 || Math.abs(angDiff(brg, outBrg)) < 20) continue;
           const outward = nb === k + 1; // travel along way direction leaves the junction
-          const inflow = !((ow === 'yes' || ow === '1') && outward) && !(ow === '-1' && !outward);
+          const inflow = carAllowed&&(dir===0||(dir===1&&!outward)||(dir===-1&&outward));
+          const outflow = carAllowed&&(dir===0||(dir===1&&outward)||(dir===-1&&!outward));
+          const bikeOutflow=bikeAllowed&&(bikeDir===0||(bikeDir===1&&outward)||(bikeDir===-1&&!outward));
           const path = [p]; let length=0;
           for(let index=nb;index>=0&&index<w.geometry.length&&length<85;index+=outward?1:-1){
             const q=[w.geometry[index].lat,w.geometry[index].lon];
             length+=hav(path.at(-1),q);path.push(q);
           }
-          side.push({ brg, rank: rk, inflow, name: w.tags.name || '', path });
+          side.push({ brg, rank: rk, inflow, outflow, carAllowed, bikeAllowed, bikeOutflow, width:roadWidth(w.tags).metres, speedMps:Math.min(parseLimit(w.tags,!outward),parseLimit(w.tags,outward))/3.6, tags:w.tags, wayId:w.id, outward, name: w.tags.name || '', path });
         }
       }
       if (!side.length) continue;

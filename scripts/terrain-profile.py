@@ -25,6 +25,7 @@ Integration contract (schema 1):
 from __future__ import annotations
 
 import argparse
+import gzip
 import datetime as dt
 import hashlib
 import json
@@ -33,6 +34,7 @@ from pathlib import Path
 import sys
 import struct
 from urllib.parse import urlparse
+import xml.etree.ElementTree as ET
 
 from osgeo import gdal, osr
 
@@ -110,13 +112,39 @@ class Tile:
         self.mask = self.band.GetMaskBand()
         self.width = self.ds.RasterXSize
         self.height = self.ds.RasterYSize
+        self.publisher_metadata = self._metadata_sidecar()
+
+    def _metadata_sidecar(self):
+        """Read an associated local LGLN tile XML (publisher metadata, not a survey)."""
+        path = self.path.with_suffix(".xml")
+        if not path.is_file():
+            return None
+        if path.stat().st_size > 1_000_000:
+            raise ValueError(f"{path.name}: oversized publisher metadata")
+        root = ET.parse(path).getroot()
+        if root.tag != "metadaten" or root.findtext("KACHELNAME") != self.path.stem:
+            raise ValueError(f"{path.name}: publisher tile identifier mismatch")
+        if (root.findtext("KOORDINATENREFERENZSYSTEM_LAGE") != "ETRS89_UTM32"
+                or root.findtext("KOORDINATENREFERENZSYSTEM_HOEHE") != "DE_DHHN2016_NH"):
+            raise ValueError(f"{path.name}: publisher CRS/datum mismatch")
+        date = root.findtext("AKTUALITAET")
+        dt.date.fromisoformat(date)
+        accuracy = float(root.findtext("GENAUIGKEIT"))
+        if not math.isfinite(accuracy) or accuracy < 0:
+            raise ValueError(f"{path.name}: invalid publisher accuracy")
+        return {"file": path.name, "sha256": sha256_file(path), "acquisitionDate": date,
+                "reportedAccuracyM": accuracy, "lot": root.findtext("LOS"),
+                "horizontalReference": root.findtext("KOORDINATENREFERENZSYSTEM_LAGE"),
+                "verticalReference": root.findtext("KOORDINATENREFERENZSYSTEM_HOEHE"),
+                "heightAnomalyModel": root.findtext("HOEHENANOMALIE")}
 
     def metadata(self):
         return {
             "file": self.path.name,
             "sha256": sha256_file(self.path),
             "horizontalCrs": f"EPSG:{HORIZONTAL_EPSG}",
-            "verticalDatumEvidence": "embedded_crs" if self.vertical_in_crs else "operator_declared",
+            "verticalDatumEvidence": "embedded_crs" if self.vertical_in_crs else ("publisher_sidecar" if self.publisher_metadata else "operator_declared"),
+            "publisherMetadata": self.publisher_metadata,
             "heightUnitEvidence": "embedded_band_unit" if self.unit_in_metadata else "operator_declared",
             "pixelSizeM": [round(math.hypot(self.gt[1], self.gt[4]), 8), round(math.hypot(self.gt[2], self.gt[5]), 8)],
             "widthPx": self.width,
@@ -395,7 +423,7 @@ def build_profile(pack, tiles, *, spacing=5.0, source_url, retrieved, attributio
             "Bare-earth DGM elevation is not a surveyed road surface. Road-deck fields are intentionally null.",
             "OSM structure tags and exact node matches flag structures; missing tags do not establish ground-level travel.",
             "Grade is terrain-only; it is computed only between successive valid bilinear ground-candidate stations. Unsampled gaps between stations are not checked.",
-            "DHHN2016 is verified from compound CRS when present; otherwise it is explicitly operator-declared, never inferred from WGS84.",
+            "DHHN2016 is read from compound CRS or matching publisher sidecar when present; otherwise it is explicitly operator-declared, never inferred from WGS84.",
             "No conversion to ellipsoidal elevation, bridge/tunnel heights, or calibrated driving physics is attempted.",
         ],
     }
@@ -405,7 +433,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--route", required=True, type=Path, help="Local city route bundle JSON")
     parser.add_argument("--dgm", required=True, action="append", type=Path, help="Local authorized DGM1 GeoTIFF; repeat for multiple tiles")
-    parser.add_argument("--output", required=True, type=Path, help="New terrain-profile JSON (must not already exist)")
+    parser.add_argument("--output", required=True, type=Path, help="New terrain-profile JSON or deterministic .json.gz (must not already exist)")
     parser.add_argument("--source-url", required=True)
     parser.add_argument("--retrieved", required=True, help="Date source files were retrieved (YYYY-MM-DD)")
     parser.add_argument("--attribution", required=True, help="Exact attribution supplied by the data distributor")
@@ -417,18 +445,23 @@ def main():
     try:
         if args.output.exists() or args.output.resolve() == args.route.resolve():
             raise ValueError("Output must be a new separate file")
-        with args.route.open(encoding="utf-8") as f:
+        opener = gzip.open if args.route.suffix == ".gz" else open
+        with opener(args.route, "rt", encoding="utf-8") as f:
             pack = json.load(f)
         tiles = [Tile(path) for path in args.dgm]
         profile = build_profile(pack, tiles, spacing=args.spacing, source_url=args.source_url,
                                 retrieved=args.retrieved, attribution=args.attribution,
                                 licence=args.licence, vertical_datum=args.vertical_datum, height_unit=args.height_unit)
-        with args.output.open("x", encoding="utf-8") as f:
-            json.dump(profile, f, ensure_ascii=False, indent=2, allow_nan=False)
-            f.write("\n")
+        raw = (json.dumps(profile, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
+        with args.output.open("xb") as f:
+            if args.output.suffix == ".gz":
+                with gzip.GzipFile(filename="", mode="wb", fileobj=f, mtime=0) as writer:
+                    writer.write(raw)
+            else:
+                f.write(raw)
         print(f"Generated {args.output}: {profile['terrainValidSamples']}/{profile['sampleCount']} bare-earth terrain samples; 0 surveyed road-deck samples.")
         return 0
-    except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, ET.ParseError) as exc:
         print(f"Terrain profile not generated: {exc}", file=sys.stderr)
         return 1
 
