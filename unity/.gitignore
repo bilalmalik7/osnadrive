@@ -1,0 +1,13 @@
+/Library/
+/Temp/
+/Obj/
+/Logs/
+/UserSettings/
+/Builds/
+/MemoryCaptures/
+/Assets/Resources/OsnaDrive/RuntimeShaders/
+*.csproj
+*.sln
+*.user
+.DS_Store
+/Assets/Resources/OsnaDrive/RuntimeShaders.meta

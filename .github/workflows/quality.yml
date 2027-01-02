@@ -24,5 +24,7 @@ jobs:
         run: python3 -B tests/test_import_osm_city.py
       - name: LGLN LoD2 importer tests
         run: python3 -B tests/test_import_lgln_lod2.py
+      - name: Unity packaged geometry numerical audit
+        run: python3 -B scripts/audit-unity-world.py
       - name: Headless real-route integration audit
         run: node scripts/audit-city-route.mjs

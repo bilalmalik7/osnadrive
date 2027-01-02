@@ -2,6 +2,9 @@
 
 Interactive, route-assisted 3D driving practice on mapped streets. Osnabrück is the starting city; German address searches support other cities too.
 
+## Native Unity game pilot
+The `unity/` directory contains the separate Unity 6 source-stage driving game for the complete Neumarkt–Westerberg route. See [Unity setup, controls and release gates](unity/README.md). The web version below remains available; this branch is not a native player release.
+
 ## Start
 Double-click `Start OsnaDrive.bat` (needs Python and an internet connection), or run `start.ps1`.
 It opens http://127.0.0.1:8765.
