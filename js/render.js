@@ -132,6 +132,7 @@ export class Renderer {
   setRoute(model) {
     this.clearRoute();this.clearQuizActor();
     this.model = model;
+    this.s3d.cameraPosition=null;
     this.setLod2Attribution(model.lod2Source);
     const line = model.line;
     const roads = roadSurface(model);
@@ -281,6 +282,7 @@ export class Renderer {
     if(observing)cam='driver';
     // Follow the car first, even if decorative 3D model code throws or loads slowly.
     if(cam!=='free')this.camera(cam,ep.p,ep.h,dt,lookOffset);
+    else this.s3d.cameraPosition=null;
     if(this.lastView!==cam){
       this.lastView=cam;
       const hideBaseExtrusions=cam==='top'||(cam==='chase'&&world.m.limited);
@@ -393,6 +395,20 @@ export class Renderer {
     this.lastCam=mode;this.lastLookOffset=lookOffset;
     const cfg=cameraGeometry(mode,p,hdg,this.camBrg,H);
     if(!cfg)return;
+    const eye=[cfg.eye[1],cfg.eye[0]];
+    // MapLibre 5's public camera-position solver (not Mapbox getFreeCameraOptions).
+    // Reuse the same eye coordinate when checking LoD2 visibility.
+    this.s3d.cameraPosition=null;
+    if(typeof map.calculateCameraOptionsFromCameraLngLatAltRotation==='function'){
+      try{
+        const options=map.calculateCameraOptionsFromCameraLngLatAltRotation(eye,cfg.eyeHeight,this.camBrg,cfg.pitch);
+        if(Number.isFinite(options.zoom)&&options.zoom<=map.getMaxZoom()){
+          map.jumpTo(options);
+          this.s3d.cameraPosition=maplibregl.MercatorCoordinate.fromLngLat(eye,cfg.eyeHeight);
+          return;
+        }
+      }catch(err){console.warn('Precise camera placement unavailable; using approximate placement',err);}
+    }
     map.jumpTo({center:[cfg.target[1],cfg.target[0]],zoom:cfg.zoom,pitch:cfg.pitch,bearing:this.camBrg});
   }
 
@@ -402,6 +418,7 @@ export class Renderer {
     this.model.coords.forEach(c => bb.extend([c[1], c[0]]));
     this.live = false;this.lastView=null;this.egoMarker?.remove();this.egoMarker=null;
     for(const b of this.baseBuildings||[])try{this.map.setLayoutProperty(b.id,'visibility','visible');}catch{}
+    this.s3d.cameraPosition=null;
     if(this.s3d.lod2Root)this.s3d.lod2Root.visible=true;
     this.map.fitBounds(bb, { padding: fitPad(), pitch: 45, duration: 1200 });
   }

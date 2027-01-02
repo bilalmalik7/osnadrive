@@ -131,3 +131,17 @@ verified lane widths, road-deck elevations, or live street construction.
 The provider's regional download may be a few days older than the central OSM
 API snapshots, so source metadata is retained per route rather than replacing
 newer central data. The official LGLN building/terrain pilot remains independent.
+
+### Measured citywide storage feasibility (prototype only)
+
+From the same regional extract, OSM relation 62631 version 56 provides the
+municipal bounding box (52.2185828–52.3374348° N, 7.9297098–8.1806602° E).
+A prototype bounding rectangle plus 1 km buffer yields 320 one-kilometre bins
+for context, 98,418 unique ways, and ~8.13 MiB compressed context (median 15 KiB,
+maximum 225 KiB per bin). A compact directed road graph contains 47,099 original
+OSM nodes, 90,683 directed edges and 323 relevant restriction relations, estimated
+at 1.41 MiB gzip. This is measured storage feasibility, not validated legal
+routing; these prototype files are not deployed. A worker-based restriction-aware
+route solver and selective tile loading with cross-boundary deduplication are
+needed to make this genuinely arbitrary-point city driving. Total ~9.54 MiB does
+not include terrain, LoD2, source XML, or runtime caches.

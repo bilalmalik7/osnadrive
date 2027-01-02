@@ -39,6 +39,7 @@ export class Scene3D {
     this.lod2Buildings = [];
     this.lod2Triangles = [];
     this.lod2Origin = null;
+    this.cameraPosition=null;
     this.lod2WallMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.94, side: THREE.DoubleSide, vertexColors: true });
     this.lod2RoofMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.94, side: THREE.DoubleSide, vertexColors: true });
   }
@@ -225,7 +226,7 @@ export class Scene3D {
   isLod2BuildingOccluding(point, height = 1) {
     if (!this.hasLod2Buildings() || !this.lod2Root?.visible) return false;
     try {
-      const position = this.map.getFreeCameraOptions()?.position;
+      const position=this.cameraPosition; // from the public MapLibre camera solver
       const origin = mercatorCameraToLocal(position,this.lod2Origin);
       if (!origin) return null;
       const target = this.toLocal(point, height, this.lod2Origin).toArray();
