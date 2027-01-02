@@ -4,7 +4,7 @@ import { SIGNS, speedSign, TITLES } from './content.js';
 import { Scene3D } from './three3d.js';
 import { routeOverlayVisible, sceneTargetVisible } from './scene-visibility.js';
 import { roadSurface, laneCenter, cycleLaneLayout } from './road.js';
-import { cameraGeometry, lanePaintPlan, lanePaintIntervals } from './visual-geometry.js';
+import { cameraGeometry, unmappedBuildingFallback, lanePaintPlan, lanePaintIntervals } from './visual-geometry.js';
 
 const STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 const M_PER_PX0 = lat => 40075016.7 * Math.cos(lat * D2R) / 512; // metres per px at zoom 0
@@ -35,7 +35,7 @@ export class Renderer {
         this.s3d.setRoute(this.model);
         this.s3d.placeProps(this.model.line.at(this.model.total / 2).p);
         const useLod2=this.s3d.hasLod2Buildings();
-        this.setScenery(useLod2?[]:this.model.buildings||[],useLod2);
+        this.setScenery(useLod2?unmappedBuildingFallback(this.model.buildings,this.model.lod2Buildings):this.model.buildings||[],useLod2);
         for(const m of this.markers)m.el.style.display='none';
         // Fallback vehicle stays available until the first successful 3D frame.
       }
@@ -44,6 +44,7 @@ export class Renderer {
 
   setup() {
     const map = this.map, style = map.getStyle();
+    this.baseSymbols=style.layers.filter(l=>l.type==='symbol').map(l=>({id:l.id,visibility:l.layout?.visibility||'visible'}));
     this.lod2Credit=document.createElement('a');
     this.lod2Credit.className='lod2-attribution hidden';
     this.lod2Credit.target='_blank';
@@ -131,6 +132,7 @@ export class Renderer {
 
   setRoute(model) {
     this.clearRoute();this.clearQuizActor();
+    for(const l of this.baseSymbols||[])try{this.map.setLayoutProperty(l.id,'visibility',l.visibility);}catch{}
     this.model = model;
     this.s3d.cameraPosition=null;
     this.setLod2Attribution(model.lod2Source);
@@ -162,7 +164,7 @@ export class Renderer {
       this.s3d.setRoute(model);
       this.s3d.placeProps(line.at(line.total / 2).p);
       const useLod2=this.s3d.hasLod2Buildings();
-      this.setScenery(useLod2?[]:model.buildings||[],useLod2);
+      this.setScenery(useLod2?unmappedBuildingFallback(model.buildings,model.lod2Buildings):model.buildings||[],useLod2);
     }
     // fallback without 3D models: HTML signs and lights beside the road (right side)
     const side = d => (model.segAt(d).width || 6) / 2 + 1.2;
@@ -281,6 +283,7 @@ export class Renderer {
     const lookOffset=observing?Number(this.observation.angle)||0:0;
     if(observing)cam='driver';
     // Follow the car first, even if decorative 3D model code throws or loads slowly.
+    if(this.lastView!==cam)for(const l of this.baseSymbols||[])try{map.setLayoutProperty(l.id,'visibility',cam==='free'?l.visibility:'none');}catch{}
     if(cam!=='free')this.camera(cam,ep.p,ep.h,dt,lookOffset);
     else this.s3d.cameraPosition=null;
     if(this.lastView!==cam){
@@ -413,6 +416,7 @@ export class Renderer {
     for(const b of this.baseBuildings||[])try{this.map.setLayoutProperty(b.id,'visibility','visible');}catch{}
     this.s3d.cameraPosition=null;
     if(this.s3d.lod2Root)this.s3d.lod2Root.visible=true;
+    for(const l of this.baseSymbols||[])try{this.map.setLayoutProperty(l.id,'visibility',l.visibility);}catch{}
     this.map.fitBounds(bb, { padding: fitPad(), pitch: 45, duration: 1200 });
   }
 }

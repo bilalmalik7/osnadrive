@@ -23,7 +23,7 @@ test('Chase framing is behind and above the car, with target on the travel axis 
  assert.ok(camera.pitch>=60&&camera.pitch<80);
  assert.ok(camera.eyeHeight>=10&&camera.eyeHeight<20);
  assert.ok(camera.eye[0]<car[0]&&camera.target[0]>car[0]);
- assert.ok(hav(car,camera.eye)>15&&hav(car,camera.eye)<25);
+ assert.ok(hav(car,camera.eye)>25&&hav(car,camera.eye)<35);
 });
 test('Driver view has an approximate car-height eye and points forward',()=>{
  const car=[52.27,8.04],camera=cameraGeometry('driver',car,0,0,800);

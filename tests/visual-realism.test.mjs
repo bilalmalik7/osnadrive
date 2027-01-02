@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {cameraGeometry,cameraOptionsMatch,vehicleVisualScale,lanePaintPlan,lanePaintIntervals} from '../js/visual-geometry.js';
+import {cameraGeometry,unmappedBuildingFallback,vehicleVisualScale,lanePaintPlan,lanePaintIntervals} from '../js/visual-geometry.js';
 import {hav,bearing} from '../js/geo.js';
 import {cycleLaneLayout} from '../js/road.js';
 
@@ -42,11 +42,13 @@ test('Lane paint avoids unresolved main-road junction areas but not tiny drivewa
  assert.deepEqual(lanePaintIntervals(model,34,41),[]);
 });
 
-test('camera solver rejects a city-scale zoom or wrong target in street view',()=>{
- const c=cameraGeometry('driver',[52.27,8.04],0,0,800);
- const valid={center:[c.target[1],c.target[0]],zoom:c.zoom,pitch:c.pitch};
- assert.equal(cameraOptionsMatch(valid,c),true);
- assert.equal(cameraOptionsMatch({...valid,zoom:13},c),false);
- assert.equal(cameraOptionsMatch({...valid,center:[8.3,52.4]},c),false);
- assert.equal(cameraOptionsMatch({...valid,pitch:40},c),false);
+test('chase target keeps the vehicle near the viewport centre',()=>{
+ const c=cameraGeometry('chase',[52.27,8.04],0,0,800);
+ assert.ok(hav(c.target,[52.27,8.04])<5);
+});
+test('partial LoD2 leaves unrelated mapped OSM footprints visible',()=>{
+ const f=(x,y)=>({geometry:{coordinates:[[[x,y],[x+.0001,y],[x+.0001,y+.0001],[x,y+.0001],[x,y]]]}});
+ const a=f(8.04,52.27),b=f(8.043,52.272);
+ const official=[{surfaces:[{coordinates:a.geometry.coordinates[0].map(p=>[...p,10])}]}];
+ assert.deepEqual(unmappedBuildingFallback([a,b],official),[b]);
 });

@@ -1,6 +1,6 @@
 // Pure rendering geometry. These dimensions depict the simulation model, not
 // surveyed road paint or a specific vehicle manufacturer model.
-import {clamp, D2R, local, move, hav} from './geo.js';
+import {clamp, D2R, local, move} from './geo.js';
 import {cycleLaneLayout} from './road.js';
 
 // MapLibre's perspective camera is approximately 1.5 viewport heights away
@@ -8,7 +8,7 @@ import {cycleLaneLayout} from './road.js';
 // on the simulation's flat road plane (absolute deck elevation remains unknown).
 const CAMERAS = {
   driver: {pitch:85, dist:17.8, fwd:.65, side:-.33},
-  chase: {pitch:68, dist:38, fwd:-20, side:0},
+  chase: {pitch:68, dist:38, fwd:-32, side:0},
   drone: {pitch:42, dist:150, fwd:-80, side:0},
   top: {pitch:0, dist:220, fwd:0, side:0},
 };
@@ -23,14 +23,12 @@ export function cameraGeometry(mode,p,vehicleHeading,viewHeading,viewportHeight)
   return {eye,target,zoom,pitch:cfg.pitch,eyeHeight:cfg.dist*Math.cos(cfg.pitch*D2R)};
 }
 
-// Fail closed if MapLibre's solver returns city-scale or another inconsistent
-// result. The metric fallback uses the same camera target, zoom and pitch.
-export function cameraOptionsMatch(options,geometry,maxZoom=24){
-  const c=options?.center;
-  const center=Array.isArray(c)?[c[1],c[0]]:c&&[c.lat,c.lng];
-  return Number.isFinite(options?.zoom)&&options.zoom<=maxZoom&&Math.abs(options.zoom-geometry.zoom)<.65
-    &&center?.every(Number.isFinite)&&hav(center,geometry.target)<8
-    &&Number.isFinite(options.pitch)&&Math.abs(options.pitch-geometry.pitch)<2;
+// Keep OSM building footprints in areas missing official LoD2 geometry. A
+// bounding-box overlap is a conservative deduplication heuristic, not a survey.
+export function unmappedBuildingFallback(features,buildings){
+  const bounds=points=>{let b=[Infinity,Infinity,-Infinity,-Infinity];for(const p of points){b[0]=Math.min(b[0],p[0]);b[1]=Math.min(b[1],p[1]);b[2]=Math.max(b[2],p[0]);b[3]=Math.max(b[3],p[1]);}return b;};
+  const official=(buildings||[]).map(b=>bounds(b.surfaces.flatMap(s=>s.coordinates)));
+  return (features||[]).filter(f=>{const b=bounds(f.geometry.coordinates[0]);return !official.some(o=>b[0]<o[2]&&b[2]>o[0]&&b[1]<o[3]&&b[3]>o[1]);});
 }
 
 // Scale the displayed footprint to the lengths used by the collision/routing
