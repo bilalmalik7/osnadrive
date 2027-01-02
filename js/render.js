@@ -2,7 +2,7 @@
 import { box, local, move, hav, lerpAng, D2R, clamp } from './geo.js';
 import { SIGNS, speedSign, TITLES } from './content.js';
 import { Scene3D } from './three3d.js';
-import { sceneTargetVisible } from './scene-visibility.js';
+import { routeOverlayVisible, sceneTargetVisible } from './scene-visibility.js';
 import { roadSurface, laneCenter, laneMarkingOffsets, cycleLaneLayout } from './road.js';
 
 const STYLE = 'https://tiles.openfreemap.org/styles/liberty';
@@ -33,6 +33,8 @@ export class Renderer {
       if (this.model) {
         this.s3d.setRoute(this.model);
         this.s3d.placeProps(this.model.line.at(this.model.total / 2).p);
+        const useLod2=this.s3d.hasLod2Buildings();
+        this.setScenery(useLod2?[]:this.model.buildings||[],useLod2);
         for(const m of this.markers)m.el.style.display='none';
         // Fallback vehicle stays available until the first successful 3D frame.
       }
@@ -41,6 +43,13 @@ export class Renderer {
 
   setup() {
     const map = this.map, style = map.getStyle();
+    this.lod2Credit=document.createElement('a');
+    this.lod2Credit.className='lod2-attribution hidden';
+    this.lod2Credit.target='_blank';
+    this.lod2Credit.rel='noopener';
+    this.lod2Credit.setAttribute('aria-label','LGLN LoD2 building data attribution and licence');
+    map.getContainer().appendChild(this.lod2Credit);
+    this.setLod2Attribution(this.model?.lod2Source);
     // Keep the basemap intact for city overview. The detailed practice
     // corridor below uses metric geographic polygons instead of pixel offsets.
     for (const l of style.layers) {
@@ -85,9 +94,9 @@ export class Renderer {
     map.addSource('lane', { type: 'geojson', data: empty });
     map.addSource('veh', { type: 'geojson', data: empty });
     map.addLayer({ id: 'route-casing', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: { 'line-color': '#0b635c', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 6, 16, 10], 'line-opacity': ['interpolate', ['linear'], ['zoom'], 16, 0.85, 18, 0] } });
+      paint: { 'line-color': '#0b635c', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 3.5, 16, 5.5, 20, 6], 'line-opacity': ['interpolate', ['linear'], ['zoom'], 16, 0.65, 18, 0] } });
     map.addLayer({ id: 'route-line', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: { 'line-color': '#30d8b5', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 3.5, 16, 6], 'line-opacity': ['interpolate', ['linear'], ['zoom'], 16, 1, 18, 0.65] } });
+      paint: { 'line-color': '#30d8b5', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 2, 16, 3.5, 20, 4.5], 'line-opacity': ['interpolate', ['linear'], ['zoom'], 16, 0.8, 18, 0.45] } });
     map.addLayer({ id: 'lane-band', type: 'line', source: 'lane', minzoom: 16, layout: { 'line-join': 'round' },
       paint: { 'line-color': '#30d8b5', 'line-opacity': ['interpolate', ['linear'], ['zoom'], 16, 0.24, 18, 0], 'line-width': metric(2.6), 'line-offset': metric(['get', 'off']) } });
     map.addSource('marks', { type: 'geojson', data: empty });
@@ -114,12 +123,15 @@ export class Renderer {
     this.markers = []; this.lightEls = [];
     const empty = { type: 'FeatureCollection', features: [] };
     for (const s of ['route', 'lane', 'veh', 'marks', 'marklines', 'practice-roads', 'practice-curbs', 'practice-paths', 'practice-buildings']) this.map.getSource(s)?.setData(empty);
+    this.setScenery([],false);
+    this.setLod2Attribution(null);
     if (this.s3d.ready && this.s3d.scene) this.s3d.clearProps();
   }
 
   setRoute(model) {
     this.clearRoute();this.clearQuizActor();
     this.model = model;
+    this.setLod2Attribution(model.lod2Source);
     const line = model.line;
     const roads = roadSurface(model);
     this.map.getSource('practice-roads').setData(roads.surface);
@@ -147,6 +159,8 @@ export class Renderer {
     if (this.s3d.ready) {
       this.s3d.setRoute(model);
       this.s3d.placeProps(line.at(line.total / 2).p);
+      const useLod2=this.s3d.hasLod2Buildings();
+      this.setScenery(useLod2?[]:model.buildings||[],useLod2);
     }
     // fallback without 3D models: HTML signs and lights beside the road (right side)
     const side = d => (model.segAt(d).width || 6) / 2 + 1.2;
@@ -184,11 +198,26 @@ export class Renderer {
     this.declutter();
   }
 
-  setScenery(buildings){
+  setScenery(buildings,hasLod2=false){
     this.map.getSource('practice-buildings')?.setData({type:'FeatureCollection',features:buildings});
     for(const b of this.baseBuildings||[]){
-      try { this.map.setPaintProperty(b.id,'fill-extrusion-opacity',buildings.length?['interpolate',['linear'],['zoom'],16.3,1,16.5,0]:b.opacity); } catch{}
+      try { this.map.setPaintProperty(b.id,'fill-extrusion-opacity',buildings.length||hasLod2?['interpolate',['linear'],['zoom'],16.3,1,16.5,0]:b.opacity); } catch{}
     }
+  }
+  setLod2Attribution(source){
+    if(!this.lod2Credit)return;
+    if(!source){
+      this.lod2Credit.classList.add('hidden');
+      this.lod2Credit.removeAttribute('href');
+      this.lod2Credit.textContent='';
+      return;
+    }
+    this.lod2Credit.href=source.datasetUrl;
+    this.lod2Credit.textContent=source.attribution;
+    this.lod2Credit.title=source.attribution;
+    const year=source.attribution.match(/©(\d{4})/)?.[1];
+    this.lod2Credit.dataset.compact=year?`LGLN Niedersachsen ©${year} · CC BY 4.0`:'LGLN Niedersachsen · CC BY 4.0';
+    this.lod2Credit.classList.remove('hidden');
   }
 
   // painted road markings along the route, following German practice
@@ -263,10 +292,12 @@ export class Renderer {
     if(cam!=='free')this.camera(cam,ep.p,ep.h,dt);
     if(this.lastView!==cam){
       this.lastView=cam;
-      const flat=cam==='top'||(cam==='chase'&&world.m.limited);
+      const hideBaseExtrusions=cam==='driver'||cam==='top'||(cam==='chase'&&world.m.limited);
       // Low-detail map tiles can contain oversized extrusions that hide the road.
-      for(const b of this.baseBuildings||[]) try{map.setLayoutProperty(b.id,'visibility',flat?'none':'visible');}catch{}
+      for(const b of this.baseBuildings||[]) try{map.setLayoutProperty(b.id,'visibility',hideBaseExtrusions?'none':'visible');}catch{}
       try{map.setLayoutProperty('practice-buildings','visibility',cam==='top'?'none':'visible');}catch{}
+      const routeVisibility=routeOverlayVisible(cam)?'visible':'none';
+      for(const id of ['route-casing','route-line','lane-band'])if(map.getLayer(id))map.setLayoutProperty(id,'visibility',routeVisibility);
     }
     for(const v of world.vehicles){const ps=world.pose(v);v.rh=v.rh===undefined?ps.h:lerpAng(v.rh,ps.h,Math.min(1,dt*7));}
     const simple=this.forceSimple||!this.s3d.ready||this.s3d.failed;
@@ -346,7 +377,11 @@ export class Renderer {
       const bounds=canvas.getBoundingClientRect();
       const obstruction=['nav','journey','dash','controls','driverControls','street','examScenario'].map(id=>document.getElementById(id)).filter(el=>el&&!el.classList.contains('hidden')&&el.getClientRects().length).map(el=>{const r=el.getBoundingClientRect();return {left:r.left-bounds.left,right:r.right-bounds.left,top:r.top-bounds.top,bottom:r.bottom-bounds.top};});
       if(!sceneTargetVisible(screen,w,h,obstruction))return false;
-      const label=actor?.kind==='bike'?'Cyclist':actor?.kind==='ped'?'Pedestrian':actor?.kind==='car'||actor?.lane?'Car':key==='signal'||key==='pedsignal'||key==='redsignal'?'Traffic signal':key==='zebra'?'Crossing':'Observe here';
+      if(this.s3d.hasLod2Buildings()){
+        const height=actor?.kind==='ped'?1.1:actor?.kind==='bike'?0.9:actor?.kind==='bus'?2.8:actor?.stopDist!==undefined?2.2:0.9;
+        if(this.s3d.isLod2BuildingOccluding(p,height)!==false)return false;
+      }
+      const label=actor?.child?'Simulated child':actor?.kind==='bus'?'Bus':actor?.kind==='bike'?'Cyclist':actor?.kind==='ped'?'Pedestrian':actor?.kind==='car'||actor?.lane?'Car':key==='signal'||key==='pedsignal'||key==='redsignal'?'Traffic signal':key==='zebra'?'Crossing':'Observe here';
       this.clearQuizActor();
       const el=document.createElement('div');el.className='quiz-actor';
       const badge=document.createElement('span');badge.className='quiz-actor-label';badge.textContent=label;el.append(badge);
@@ -357,11 +392,12 @@ export class Renderer {
 
   camera(mode, p, hdg, dt) {
     const map = this.map, H = map.getCanvas().clientHeight || 800;
+    // MapLibre pitch rises from straight down, so a higher Chase value lowers the view toward the road.
     const cfg = {
-      driver: { pitch: 73, dist: 1.8 / Math.cos(73 * D2R), fwd: 0.3 },
-      chase: { pitch: 58, dist: 32, fwd: -23 },
-      drone: { pitch: 42, dist: 110, fwd: -58 },
-      top: { pitch: 0, dist: 190, fwd: 0 },
+      driver: { pitch: 80, dist: 28, fwd: 1.5 },
+      chase: { pitch: 62, dist: 56, fwd: -38 },
+      drone: { pitch: 42, dist: 150, fwd: -80 },
+      top: { pitch: 0, dist: 220, fwd: 0 },
     }[mode];
     this.camBrg = this.lastCam !== mode ? hdg : lerpAng(this.camBrg, hdg, Math.min(1, dt * (mode === 'driver' ? 10 : 7)));
     this.lastCam = mode;

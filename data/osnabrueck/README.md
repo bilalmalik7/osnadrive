@@ -55,3 +55,13 @@ See `scripts/import-osm-city.md` for reproducible import. Both directions comple
 ## Terrain and traffic integration (pilot update)
 
 See `terrain/README.md` for the official LGLN 1 m DGM1 source, two geometry-bound elevation profiles and reproducibility. The planner displays a real ground-height graph, explicitly distinct from unverified lane/road deck elevation. The application does not derive vehicle grade or vertical placement from bare earth. Cross-section rendering and lane placement share cycle reserves; complex lane-specific restrictions and measured-width constraints remain to be independently reviewed. `tests/road-alignment.test.mjs` verifies wheel positions on generated asphalt and detects large one-step lateral jumps; `tests/traffic-interactions.test.mjs` runs deterministic busy-traffic scenarios and signal/spacing checks. These are simulation consistency tests, not road surveys or proof of general collision-free traffic.
+
+## LGLN LoD2 buildings
+
+The same pilot route uses the adapted, locally bundled roof and wall surfaces
+described in `buildings/README.md`. The official source tiles, licence, required
+2027 attribution, retrieval date and SHA-256 values are retained in the bundle.
+When available, the renderer uses the 3D surfaces and checks their actual
+triangles before showing a contextual quiz target; if the sightline is blocked
+or cannot be verified, that quiz is skipped. Bare-earth and road-deck heights
+remain unapplied. Automated geometry checks do not replace browser visual QA.

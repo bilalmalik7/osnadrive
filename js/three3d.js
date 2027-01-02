@@ -6,6 +6,7 @@ import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { D2R, local } from './geo.js';
 import { SIGNS, speedSign } from './content.js';
+import { localOriginTransform, lod2BuildingTone, mercatorCameraToLocal, segmentOccludedByTriangles } from './lod2.js';
 
 // q = Quaternius (CC0, realistic proportions, repaintable), k = Kenney (CC0) for vans/trucks
 const CARS = [
@@ -21,6 +22,7 @@ const PAINT = [[0xb9bdc3, 5], [0x3a3d42, 4], [0x18191c, 4], [0xf1f1ee, 4], [0x5c
 const FIXED = /^(Black|Grey|Windows|Headlights|TailLights|WhiteLights|BlueLights|Material\.007)$/;const PEOPLE = 'abcdefgh'.split('');
 const yaw = brg => Math.PI - brg * D2R;           // model +z (front) → map bearing
 const hash = n => { const x = Math.sin(n * 12.9898) * 43758.5453; return x - Math.floor(x); };
+const EGO_VISUAL_SCALE = 0.88;
 
 export class Scene3D {
   constructor(map) {
@@ -34,6 +36,11 @@ export class Scene3D {
     this.origin = null;
     this.mats = {};
     this.clock = new THREE.Clock();
+    this.lod2Buildings = [];
+    this.lod2Triangles = [];
+    this.lod2Origin = null;
+    this.lod2WallMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.94, side: THREE.DoubleSide, vertexColors: true });
+    this.lod2RoofMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.94, side: THREE.DoubleSide, vertexColors: true });
   }
 
   async load() {
@@ -102,7 +109,8 @@ export class Scene3D {
         self.renderer.toneMappingExposure = 0.95;
         self.dynRoot = new THREE.Group();
         self.propRoot = new THREE.Group();
-        self.scene.add(self.dynRoot, self.propRoot);
+        self.lod2Root = new THREE.Group();
+        self.scene.add(self.dynRoot, self.propRoot, self.lod2Root);
       },
       render(gl, args) {
         if (!self.origin||self.failed) return;
@@ -123,9 +131,9 @@ export class Scene3D {
   }
 
   // local scene position (x east, y up, z south; metres) of [lat,lng]
-  toLocal(p, y = 0) {
+  toLocal(p, y = 0, origin = this.origin) {
     const mc = maplibregl.MercatorCoordinate.fromLngLat([p[1], p[0]], 0);
-    return new THREE.Vector3((mc.x - this.origin.x) / this.origin.s, y, -(this.origin.y - mc.y) / this.origin.s);
+    return new THREE.Vector3((mc.x - origin.x) / origin.s, y, -(origin.y - mc.y) / origin.s);
   }
   setOrigin(p) {
     const mc = maplibregl.MercatorCoordinate.fromLngLat([p[1], p[0]], 0);
@@ -136,6 +144,7 @@ export class Scene3D {
   placeProps(p) {
     if (!this.ready || !this.scene) return;
     this.setOrigin(p);
+    this.rebuildLod2Buildings();
     for (const pr of this.props) { pr.obj.position.copy(this.toLocal(pr.p)); pr.obj.visible = true; }
     this.clearDynamic();
     this.map.triggerRepaint();
@@ -149,11 +158,86 @@ export class Scene3D {
     this.props = []; this.signals = [];
     for (const o of this.objs.values()) this.dynRoot.remove(o.g);
     this.objs.clear();
+    this.lod2Buildings = [];
+    this.clearLod2Buildings();
+  }
+  clearLod2Buildings() {
+    if (this.lod2Root) for (const mesh of [...this.lod2Root.children]) {
+      this.lod2Root.remove(mesh);
+      mesh.geometry.dispose();
+    }
+    this.lod2Triangles = [];
+    this.lod2Origin = null;
+    this.lod2Root?.position.set(0, 0, 0);
+    this.lod2Root?.scale.setScalar(1);
+  }
+  rebuildLod2Buildings() {
+    if (!this.lod2Root || !this.origin) return;
+    this.clearLod2Buildings();
+    this.lod2Origin = { ...this.origin };
+    const vertices = { WallSurface: [], RoofSurface: [] };
+    const colors = { WallSurface: [], RoofSurface: [] };
+    for (const building of this.lod2Buildings) {
+      const tone = lod2BuildingTone(building.id);
+      for (const surface of building.surfaces) {
+        const coordinates = surface.coordinates.slice(0, -1);
+        if (coordinates.length < 3) continue;
+        const points = coordinates.map(([lon, lat, elevation]) =>
+          this.toLocal([lat, lon], elevation - building.groundElevationM));
+        let normal = new THREE.Vector3();
+        for (let i = 1; i < points.length - 1 && normal.lengthSq() < 1e-10; i++) {
+          normal = new THREE.Vector3().crossVectors(
+            points[i].clone().sub(points[0]), points[i + 1].clone().sub(points[0]));
+        }
+        if (normal.lengthSq() < 1e-10) continue;
+        const axis = ['x', 'y', 'z'].reduce((best, key) => Math.abs(normal[key]) > Math.abs(normal[best]) ? key : best, 'x');
+        const projected = points.map(p => axis === 'x' ? new THREE.Vector2(p.y, p.z)
+          : axis === 'y' ? new THREE.Vector2(p.x, p.z) : new THREE.Vector2(p.x, p.y));
+        const triangles = THREE.ShapeUtils.triangulateShape(projected, []);
+        if (!triangles.length) continue;
+        const color = new THREE.Color(surface.type === 'RoofSurface' ? 0x89847c : 0xa99f92).multiplyScalar(tone);
+        for (const triangle of triangles) {
+          const [a, b, c] = triangle.map(i => points[i]);
+          vertices[surface.type].push(...a.toArray(), ...b.toArray(), ...c.toArray());
+          for (let i = 0; i < 3; i++) colors[surface.type].push(color.r, color.g, color.b);
+          this.lod2Triangles.push([a.toArray(), b.toArray(), c.toArray()]);
+        }
+      }
+    }
+    for (const kind of ['WallSurface', 'RoofSurface']) {
+      if (!vertices[kind].length) continue;
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices[kind], 3));
+      geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors[kind], 3));
+      geometry.computeVertexNormals();
+      const material = kind === 'RoofSurface' ? this.lod2RoofMaterial : this.lod2WallMaterial;
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      this.lod2Root.add(mesh);
+    }
+  }
+  hasLod2Buildings() {
+    return this.lod2Triangles.length > 0;
+  }
+  isLod2BuildingOccluding(point, height = 1) {
+    if (!this.hasLod2Buildings() || !this.lod2Root?.visible) return false;
+    try {
+      const position = this.map.getFreeCameraOptions()?.position;
+      const origin = mercatorCameraToLocal(position,this.lod2Origin);
+      if (!origin) return null;
+      const target = this.toLocal(point, height, this.lod2Origin).toArray();
+      return segmentOccludedByTriangles(origin, target, this.lod2Triangles);
+    } catch (err) {
+      console.warn('Unable to verify quiz-target visibility against LGLN buildings', err);
+      return null;
+    }
   }
 
   setRoute(model) {
     if (!this.ready || !this.scene) return;
     this.clearProps();
+    this.lod2Buildings = model.lod2Buildings || [];
     const line = model.line;
     const side = d => (model.segAt(d).width || 6) / 2 + 1.2;
     const add = (obj, p, brg) => { obj.rotation.y = yaw(brg); this.propRoot.add(obj); this.props.push({ obj, p }); return obj; };
@@ -186,6 +270,12 @@ export class Scene3D {
       const w = s.zone ? 0.84 : s.living ? 0.9 : 0.6, hgt = s.zone ? 1.0 : s.living ? 0.75 : 0.6;
       add(signPost(svg, w, hgt), local(at.p, at.brg, 0, side(d) + 0.4), at.brg + 180);
     }
+    for (const s of model.childWarningSigns || []) {
+      if(!s.mapped||s.code!=='DE:136')continue;
+      const at=line.at(s.dist),raw=Number(s.tags.direction);
+      const facing=Number.isFinite(raw)?raw:at.brg+180;
+      add(signPost(SIGNS.childrenWarning,0.82,0.82),s.p,facing);
+    }
     for (const s of model.prioritySigns) {
       const at = line.at(s.dist);
       add(signPost(SIGNS.priority, 0.6, 0.6), local(at.p, at.brg, 0, side(s.dist)), at.brg + 180);
@@ -199,7 +289,7 @@ export class Scene3D {
     if (this.treeTpl) {
       model.trees.slice(0, 450).forEach((p, i) => {
         const t = this.treeTpl.clone();
-        t.scale.setScalar(7 + hash(i) * 6);
+        t.scale.setScalar(4.5 + hash(i) * 3.5);
         t.traverse(o => { if (o.isMesh) o.castShadow = true; });
         add(t, p, hash(i + 3) * 360);
       });
@@ -261,6 +351,41 @@ export class Scene3D {
     }
     return { g, wheels, fronts, brake, tail, blinkL, blinkR, c, spin: 0, driver };
   }
+  makeBus() {
+    const g=new THREE.Group(),body=new THREE.MeshStandardMaterial({color:0xe4ebe8,roughness:.72}),stripe=new THREE.MeshStandardMaterial({color:0x187d78,roughness:.55}),
+      glass=new THREE.MeshStandardMaterial({color:0x253947,metalness:.25,roughness:.22}),rubber=new THREE.MeshStandardMaterial({color:0x202428,roughness:.9}),
+      lamp=new THREE.MeshStandardMaterial({color:0xffa51e,emissive:0x8a3d00}),red=new THREE.MeshStandardMaterial({color:0xd32323,emissive:0x5a0000});
+    const wheels=[];
+    const addBox=(w,h,l,x,y,z,material)=>{
+      const mesh=new THREE.Mesh(new THREE.BoxGeometry(w,h,l),material);
+      mesh.position.set(x,y,z);mesh.castShadow=true;mesh.receiveShadow=true;g.add(mesh);return mesh;
+    };
+    addBox(2.5,2.55,10.4,0,1.75,0,body);
+    addBox(2.46,.32,10.25,0,1.15,0,stripe);
+    addBox(2.42,.14,10.1,0,3.06,0,body);
+    addBox(1.95,.76,.045,0,2.28,5.225,glass);
+    addBox(1.8,.65,.045,0,2.25,-5.225,glass);
+    for(const side of [-1,1]){
+      for(const z of [-3.65,-2.35,-1.05,.25,1.55,2.85,3.95])addBox(.045,.76,1.05,side*1.265,2.35,z,glass);
+      addBox(.05,1.42,.045,side*1.27,2.2,-4.45,stripe);
+      for(const z of [-3.35,3.35]){
+        const wheel=new THREE.Mesh(new THREE.CylinderGeometry(.42,.42,.18,14),rubber);
+        wheel.rotation.z=Math.PI/2;wheel.position.set(side*1.18,.43,z);wheel.castShadow=true;g.add(wheel);wheels.push(wheel);
+      }
+    }
+    addBox(2.35,.2,.16,0,.62,5.22,stripe);addBox(2.35,.2,.16,0,.62,-5.22,stripe);
+    const blinkL=[],blinkR=[];
+    for(const side of [-1,1]){
+      for(const z of [-5.27,5.27]){
+        const indicator=new THREE.Mesh(new THREE.BoxGeometry(.14,.11,.04),lamp);
+        indicator.position.set(side*1.02,1.38,z);g.add(indicator);
+        (side>0?blinkL:blinkR).push(indicator);
+      }
+      const tail=new THREE.Mesh(new THREE.BoxGeometry(.14,.28,.05),red);
+      tail.position.set(side*1.08,1.27,-5.27);g.add(tail);
+    }
+    return {g,wheels,fronts:[],brake:[],tail:[],blinkL,blinkR,spin:0,driver:null};
+  }
   paint(hex) {
     const k = 'p' + hex;
     return this.mats[k] || (this.mats[k] = new THREE.MeshStandardMaterial({ color: hex, metalness: 0.55, roughness: 0.32 }));
@@ -299,26 +424,34 @@ export class Scene3D {
   // ---------------- per frame ----------------
   sync(world, cam, dt, blinkOn) {
     if (!this.ready || !this.scene) return;
+    this.lod2Root.visible = cam !== 'driver';
     const e = world.ego, ep = world.pose(e);
     this.setOrigin(ep.p);
+    // Building vertices keep their route anchor while the render origin follows the car.
+    const lod2Transform = localOriginTransform(this.lod2Origin, this.origin);
+    if (lod2Transform) {
+      this.lod2Root.position.set(...lod2Transform.position);
+      this.lod2Root.scale.setScalar(lod2Transform.scale);
+    }
     const R = cam === 'drone' || cam === 'top' || cam === 'free' ? 450 : 220;
     for (const pr of this.props) { const v = this.toLocal(pr.p); pr.obj.position.copy(v); pr.obj.visible = v.x * v.x + v.z * v.z < R * R; }
     this.sun.position.set(-45, 90, 35);
     this.sun.target.position.set(0, 0, 0);
 
     const seen = new Set();
-    const place = (key, make, p, h, fn) => {
+    const place = (key, make, p, h, fn, visualScale=1) => {
       let o = this.objs.get(key);
       if (!o) { o = make(); this.objs.set(key, o); this.dynRoot.add(o.g); }
       seen.add(key);
       o.g.position.copy(this.toLocal(p, 0.015));
       o.g.rotation.y = yaw(h);
+      o.g.scale.setScalar(visualScale);
       if (fn) fn(o);
       return o;
     };
     for (const v of world.vehicles) {
       const ps = world.pose(v), isEgo = v === e;
-      const o = place('v' + v.id, () => this.makeCar(v.id * 13.1, isEgo), ps.p, v.rh ?? ps.h, o => this.animCar(o, v, dt, blinkOn));
+      const o = place('v' + v.id, () => v.kind==='bus'?this.makeBus():this.makeCar(v.id * 13.1, isEgo), ps.p, v.rh ?? ps.h, o => this.animCar(o, v, dt, blinkOn),isEgo?EGO_VISUAL_SCALE:1);
       o.g.visible = !(isEgo && cam === 'driver');
     }
     for (const a of world.agents) {
@@ -329,7 +462,7 @@ export class Scene3D {
         const want = a.delay > 0 ? 'idle' : 'walk';
         if (want !== o.cur && o.actions[want]) { o.actions[o.cur]?.fadeOut(0.3); o.actions[want].reset().fadeIn(0.3).play(); o.cur = want; }
         o.mixer.update(dt);
-      });
+      },a.child?0.78:1);
     }
     for (const [k, o] of this.objs) if (!seen.has(k)) { this.dynRoot.remove(o.g); this.objs.delete(k); }
 
@@ -353,7 +486,7 @@ export class Scene3D {
     for (const b of o.brake) b.material.color.setHex(braking ? 0xff1a1a : 0x4a0606);
     for (const t of o.tail) { t.emissive.setHex(braking ? 0xff1a1a : 0x330000); t.emissiveIntensity = braking ? 2.5 : 1; }
     if (o.driver) o.driver.mixer.update(dt);
-    const onL = blinkOn && v.blink < 0, onR = blinkOn && v.blink > 0;
+    const onL = blinkOn && (v.hazards||v.blink < 0), onR = blinkOn && (v.hazards||v.blink > 0);
     for (const b of o.blinkL) b.visible = onL;
     for (const b of o.blinkR) b.visible = onR;
   }

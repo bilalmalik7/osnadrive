@@ -13,7 +13,11 @@ It opens http://127.0.0.1:8765.
 - Works out right-before-left junctions (unsigned junctions of equal minor roads with a road on the right)
   and inferred give-way when joining a bigger road.
 - Simulated traffic: cars ahead and behind (keeping distance), oncoming cars, cross traffic, pedestrians at
-  zebra crossings, cyclists at right turns, traffic-light cycles (incl. red+yellow), closing level crossings.
+  mapped zebra crossings, cyclists at right turns, traffic-light cycles (incl. red+yellow), closing level crossings.
+- A smaller, explicitly simulated child actor is enabled only for a mapped zebra crossing within 100 m of a
+  mapped school/kindergarten; the 100 m association is a simulator heuristic, not a traffic-law boundary.
+  German child-warning signs are shown only for an explicit mapped sign node containing the exact `DE:136` code.
+- Child-specific coaching and quiz prompts require that child to be active at that exact mapped crossing.
 - The learner car brakes, yields, indicates and explains every decision as first-person "driver thinks" text
   with the matching rule. Optional voice and quiz mode.
 - Cameras: driver's seat (cockpit with steering wheel), chase, drone, top and free.
@@ -28,7 +32,7 @@ Choose **Drive yourself** or **Guided lesson** in the planner, plan a route, the
 - Score uses simulated traffic and mapped/estimated road rules, **not an official test result**. Unmapped speed limits are labelled estimated and not penalized as verified limits.
 
 ## Road model
-The detailed practice corridor uses geographic polygons, actual OSM way geometry and tagged road widths/lane counts where available. Missing widths are estimated. The vehicle follows the same route corridor; smooth corner poses prevent abrupt lateral jumps. Road-match and measured-width coverage are visible in the route summary. Junction cross traffic follows mapped side-road geometry where available. Nearby building footprints are fetched separately from OSM when a small corridor is available; failures never block playback. If detailed road data is unavailable, the route-only fallback warns the player and skips unmapped speed checks;  mapped height/levels are used when present, otherwise building height is estimated. A wider chase camera shows more of the street scene. The map is still a flat world; bridge and tunnel elevation, exact lane topology, physical collisions and free-roaming turns are not surveyed or fully simulated.
+The detailed practice corridor uses geographic polygons, actual OSM way geometry and tagged road widths/lane counts where available. Missing widths are estimated. The vehicle follows the same route corridor; smooth corner poses prevent abrupt lateral jumps. Road-match and measured-width coverage are visible in the route summary. Junction cross traffic follows mapped side-road geometry where available. Nearby building footprints are fetched separately from OSM when a small corridor is available; failures never block playback. The Neumarkt–Westerberg reference pack also includes attributed LGLN LoD2 wall and roof surfaces, used when the 3D renderer is available; road-deck height is not inferred from the building or terrain model. If detailed road data is unavailable, the route-only fallback warns the player and skips unmapped speed checks; mapped height/levels are used when present, otherwise building height is estimated. Driver view looks farther along the road; the chase camera shows more of the street scene. The map is still a flat world; bridge and tunnel elevation, exact lane topology, physical collisions and free-roaming turns are not surveyed or fully simulated.
 
 ## Interface
 - Map-first welcome screen and responsive route planner with descriptive practice-route cards.
@@ -40,10 +44,16 @@ The detailed practice corridor uses geographic polygons, actual OSM way geometry
 - MapLibre GL 5 map (OpenFreeMap vector tiles) with 3D buildings, asphalt roads at true width, sky and fog.
 - Three.js custom layer: glTF cars with spinning/steering wheels, brake lights, indicators, glass with a driver inside,
   FAHRSCHULE roof sign, animated pedestrians and cyclists, soft sun shadows, environment reflections, filmic tone mapping.
-- German street furniture in 3D: STOP / give-way / zebra / roundabout / Andreaskreuz / bus stop / speed-limit / Zone 30 /
-  priority-road signs on poles, traffic lights on poles and mast arms, speed-camera columns.
+- German street furniture in 3D: STOP / give-way / zebra / children-warning (DE:136) / roundabout / Andreaskreuz /
+  bus stop / speed-limit / Zone 30 / priority-road signs on poles, traffic lights on poles and mast arms, speed-camera columns.
 - Road markings from OSM: stop lines, give-way lines, zebra stripes, pedestrian crossings at lights, lane and edge lines
   on main roads, red bike lanes. Parked cars from OSM parking tags, street trees from OSM tree positions.
+
+The current Osnabrück pilot packs do not contain a qualifying school-adjacent zebra crossing or a mapped
+`DE:136` sign node, so ordinary route practice will not show that mapped child scenario or sign until those
+local OSM records are present. Mock exams may add a clearly labeled child-crossing exercise at an existing
+mapped zebra; it is a simulation, not a claim about a real school location. No sign or crossing is inferred
+from school proximity alone.
 
 ## Assets (all CC0 / public domain)
 - Cars: Quaternius "Cars Pack" (assets/qcars), Kenney "Car Kit" (assets/cars)
@@ -51,6 +61,7 @@ The detailed practice corridor uses geographic polygons, actual OSM way geometry
 
 ## Files
 - js/three3d.js Three.js 3D scene (vehicles, people, signs, lights, trees)
+- `js/lod2.js` LGLN building-pack validation and quiz sightline geometry
 - `js/data.js` routing (OSRM), road data (Overpass, cached in localStorage), search (Nominatim)
 - `js/analyze.js` route model: segments, junctions, hazards, turns, speed profile
 - `js/sim.js` traffic simulation and driver behaviour

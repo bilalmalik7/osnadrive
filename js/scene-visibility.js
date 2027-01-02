@@ -9,3 +9,7 @@ export function sceneTargetVisible(point,width,height,obstructions=[]){
   if(target.left<12||target.right>limit||target.top<12||target.bottom>bottom)return false;
   return !obstructions.some(r=>target.left<r.right&&target.right>r.left&&target.top<r.bottom&&target.bottom>r.top);
 }
+
+export function routeOverlayVisible(camera){
+  return camera!=='driver';
+}

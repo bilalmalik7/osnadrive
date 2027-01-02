@@ -47,10 +47,12 @@ export class World {
 
   mkVeh(lane, d, o = {}) {
     const v = {
-      id: this.nid++, lane, d, v: o.v || 0, a: 0, len: o.len || 4.3 + Math.random() * 0.5, wid: 1.82,
+      id: this.nid++, lane, d, v: o.v ?? 0, a: 0, len: o.len || 4.3 + Math.random() * 0.5, wid: o.wid || 1.82,
       color: o.color || pick(COLORS), driver: o.driver ?? true, shirt: pick(SHIRTS),
       aggr: o.aggr || 0.92 + Math.random() * 0.12, cleared: new Set(), wait: 0, blink: 0,
-      lat: routeLaneLayout(this.m,d,lane==='onc').target, despawnAt: o.despawnAt ?? Infinity, kind: 'car', brake: false,
+      lat: routeLaneLayout(this.m,d,lane==='onc').target, despawnAt: o.despawnAt ?? Infinity,
+      kind: o.kind || 'car', busStopId: o.busStopId, busDwellUntil: o.busDwellUntil,
+      hazards: false, leaving: false, departAnnounced: false, brake: false,
     };
     this.vehicles.push(v);
     return v;
@@ -58,6 +60,15 @@ export class World {
   free(d, r) { return !this.vehicles.some(v => v.lane !== 'onc' && Math.abs(v.d - d) < r); }
   nextTurnAfter(d) { const t = this.m.turns.find(t => t.dist > d + 5 && t.dir !== 'arrive'); return t ? t.dist - 3 : this.m.total - 5; }
   spawnFwd(d, v) { return this.mkVeh('fwd', d, { v: v ?? this.m.profileAt(d) * 0.8, despawnAt: this.nextTurnAfter(d) }); }
+  spawnBusAtStop(h) {
+    const d=h.dist;
+    if(d-this.ego.d<25||d>this.m.total-20||this.vehicles.some(v=>v.lane!=='onc'&&Math.abs(v.d-d)<12))return false;
+    const bus=this.mkVeh('fwd',d,{kind:'bus',v:0,len:10.5,wid:2.5,aggr:.72,despawnAt:Math.min(this.nextTurnAfter(d),this.m.total-12)});
+    bus.busStopId=h.id;
+    bus.busDwellUntil=this.t+10;
+    bus.hazards=true;
+    return true;
+  }
 
   sig(h) {
     const s = h.sig, C = s.G + s.Y + s.R + s.RY, tt = (this.t + s.off) % C;
@@ -97,6 +108,33 @@ export class World {
     let stopAt = Infinity, reason = null, rh = null;
     const consider = (at, r, h) => { if (at < stopAt && at > d - 0.6) { stopAt = at; reason = r; rh = h; } };
     const cap = (at, vc) => { const g = at - d; if (g > 0) tv = Math.min(tv, Math.sqrt(vc * vc + 2 * 1.4 * Math.max(0, g))); };
+
+    if(v.busStopId!==undefined){
+      if(this.t<v.busDwellUntil){
+        v.leaving=this.t>=v.busDwellUntil-2;
+        v.hazards=!v.leaving;
+        v.blink=v.leaving?-1:0;
+        consider(d,'bus-stop',v);tv=0;
+      }else{
+        v.hazards=false;
+        const follower=this.vehicles
+          .filter(other=>other!==v&&other.lane!=='onc'&&other.d<v.d)
+          .sort((a,b)=>b.d-a.d)[0];
+        const gap=follower?v.d-v.len/2-(follower.d+follower.len/2):Infinity;
+        const blocked=v.v<.2&&follower&&follower.v>1.5&&gap<Math.max(12,follower.v*1.5);
+        v.leaving=true;
+        v.blink=-1;
+        if(blocked){
+          consider(d,'bus-stop',v);
+          tv=0;
+        }else{
+          v.busDepartureAt??=this.t;
+          v.leaving=this.t<v.busDepartureAt+2.5;
+          v.blink=v.leaving?-1:0;
+          tv=Math.min(tv,8.5);
+        }
+      }
+    }
 
     for (const h of m.hazards) {
       if (h.stopDist < d - 4) continue;
@@ -238,11 +276,16 @@ export class World {
     return true;
   }
   spawnPed(h, eta = 6) {
+    if(h.type!=='zebra'||!h.mappedTags)return false;
     const side = Math.random() < 0.5 ? 1 : -1;
     const at=this.m.line.at(h.dist), width=(this.m.segAt(h.dist).width||6)+2;
     const start = local(at.p, at.brg, 0, side * width/2);
-    this.agents.push({ id: this.nid++, kind: 'ped', hz: h.id, p0: start, brg: (at.brg - side * 90 + 360) % 360, s: 0, L: width,
-      v: 1.2 + Math.random() * 0.4, passS: width-.5, delay: Math.max(0.5, eta - 5), color: pick(SHIRTS) });
+    const child=h.schoolSafety?.mapped===true||(this.m.exam===true&&h.examChild===true);
+    this.agents.push({ id: this.nid++, kind: 'ped', child, schoolSiteId:child?(h.schoolSafety?.siteId??'mock-exam'):undefined,
+      hz: h.id, p0: start, brg: (at.brg - side * 90 + 360) % 360, s: 0, L: width,
+      v: child ? 0.9 + Math.random() * 0.2 : 1.2 + Math.random() * 0.4,
+      passS: width-.5, delay: Math.max(child?1.5:0.5, eta - 5), color: pick(SHIRTS) });
+    return true;
   }
   spawnBike(t) {
     // At a right turn, a meaningful cyclist must follow the straight mapped
@@ -289,10 +332,12 @@ export class World {
       const arms = h.j ? h.j.side.filter(a => a.inflow).map(a => a.brg) : [];
       const r = Math.random();
       const eta = g / Math.max(e.v * 0.75, 4) + (h.type === 'stop' ? 2.5 : 0.5);
+      const examChild=h.examChild===true&&m.exam===true;
       if (h.type === 'rvl' && h.j?.rightArm && (quiz||r < 0.6)) this.spawnCross(h, h.j.rightArm.brg, { eta });
       else if ((h.type === 'stop' || h.type === 'give_way' || h.type === 'living_exit') && arms.length && (quiz||r < 0.55)) this.spawnCross(h, pick(arms), { eta });
       else if (h.type === 'roundabout' && r < 0.5) this.spawnCross(h, h.inBrg - 80, { v: 6, eta });
-      else if (h.type === 'zebra' && (quiz||r < 0.65)) this.spawnPed(h,quiz?12:eta);
+      else if (h.type === 'zebra' && (examChild||quiz||r < 0.65)) this.spawnPed(h,quiz||examChild?12:eta);
+      else if (h.type === 'bus' && (quiz||r < 0.7)) this.spawnBusAtStop(h);
       else if(h.type==='signal' && (quiz||r<.6))this.spawnSignalBike(h);
       else if (h.type === 'rail' && r < 0.4) h.closedUntil = this.t + 10 + Math.random() * 8;
     }
@@ -471,7 +516,15 @@ export class World {
       if (g > 90) break;
       if (!h.announced && g > 0 && g < (h.type === 'bus' || h.type === 'crossing' ? 45 : 80)) {
         h.announced = true;
-        this.emit('approach', { h, state: h.sig ? this.sig(h) : null, busy: this.busy(h) });
+        const schoolChild=this.agents.some(a=>a.kind==='ped'&&a.child&&a.hz===h.id&&a.s<a.L);
+        this.emit('approach', { h, state: h.sig ? this.sig(h) : null, busy: this.busy(h),
+          bus: this.vehicles.find(v=>v.kind==='bus'&&v.busStopId===h.id),schoolChild });
+      }
+    }
+    for(const bus of this.vehicles){
+      if(bus.kind==='bus'&&bus.leaving&&!bus.departAnnounced&&bus.d>e.d&&bus.d-e.d<50){
+        bus.departAnnounced=true;
+        this.emit('bus_depart',{busStopId:bus.busStopId});
       }
     }
     for (const tr of m.turns) {

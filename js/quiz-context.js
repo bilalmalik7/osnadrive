@@ -62,7 +62,8 @@ function pedAt(world,h){
 function hazardFrom(m,event,key){
   const proposed=event?.h || event;
   if(proposed?.id===undefined||!Array.isArray(m.hazards))return null;
-  return m.hazards.find(h=>h.id===proposed.id&&h.type===(['redsignal','signalbike'].includes(key)?'signal':key))||null;
+  const type=['redsignal','signalbike'].includes(key)?'signal':key==='child_zebra'?'zebra':key;
+  return m.hazards.find(h=>h.id===proposed.id&&h.type===type)||null;
 }
 function turnFrom(m,event,key){
   const proposed=event?.turn || event;
@@ -95,6 +96,14 @@ export function quizContext(world,key,event={}){
     const zoneMax=typeof tags['zone:maxspeed']==='string'&&/(^|\D)30(\D|$)/.test(tags['zone:maxspeed']);
     if(s.limit!==30||!s.speedMapped||!(zone||zoneMax))return reject('A mapped Tempo-30 zone is required');
     return accept('Mapped Tempo-30 zone',s);
+  }
+
+  if(key==='bus_depart'){
+    const h=(m.hazards||[]).find(x=>x.type==='bus'&&x.id===event?.busStopId);
+    if(!h||h.inferred||!mappedRoad(m,h.dist))return reject('Bus stop is not mapped');
+    const bus=(world.vehicles||[]).find(v=>v.kind==='bus'&&v.busStopId===h.id&&v.leaving&&v.blink<0
+      &&actualVehicle(v)&&v.d>e.d&&closeActor(world,v,50));
+    return bus?accept('Live bus indicating to leave a mapped stop',bus):reject('No bus indicating to leave nearby');
   }
 
   if(key==='left'||key==='right'){
@@ -170,9 +179,15 @@ export function quizContext(world,key,event={}){
       const ped=pedAt(world,h);
       return ped?accept('Live pedestrian waiting or crossing at the zebra',ped):reject('No pedestrian at this zebra');
     }
+    case 'child_zebra':{
+      if(h.inferred||!h.schoolSafety?.mapped)return reject('Mapped school zebra is not present');
+      const ped=pedAt(world,h);
+      return ped?.child===true&&ped.schoolSiteId===h.schoolSafety.siteId
+        ?accept('Live simulated child at the mapped school zebra',ped):reject('No child waiting or crossing at this school zebra');
+    }
     case 'rvl':{
       const j=h.j, right=j?.rightArm;
-      if(!usableArm(right)||j.controlled||j.signed||roadAt(m,h.stopDist)?.tags?.priority_road==='designated')return reject('No known unsigned junction with a mapped right-hand inbound arm');
+      if(h.inferred||!usableArm(right)||j.controlled||j.signed||roadAt(m,h.stopDist)?.tags?.priority_road==='designated')return reject('No known unsigned junction with a mapped right-hand inbound arm');
       const a=approachingCars(world,h).find(a=>{
         const arm=armForActor(h,a);
         return arm&&Math.abs(angDiff(right.brg,arm.brg))<=25;
@@ -189,6 +204,11 @@ export function quizContext(world,key,event={}){
       if(world.busy?.(h)===true||approachingCars(world,h).length)return reject('The crossing road is not empty');
       if((world.vehicles||[]).some(v=>v!==e&&actualVehicle(v)&&v.d>=e.d-5&&v.d<=h.dist+12&&closeActor(world,v,40)))return reject('The road is not empty');
       return accept('Mapped STOP sign on an empty road',h);
+    }
+    case 'bus':{
+      const bus=(world.vehicles||[]).find(v=>v.kind==='bus'&&v.busStopId===h.id&&v.hazards
+        &&actualVehicle(v)&&v.d>e.d&&closeActor(world,v,50));
+      return bus?accept('Live bus using hazard lights at a mapped stop',bus):reject('No stopped bus with hazard lights');
     }
     case 'living_exit':{
       const a=roadAt(m,h.dist-3),b=roadAt(m,h.dist+3);

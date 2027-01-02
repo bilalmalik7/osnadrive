@@ -151,6 +151,8 @@ async function plan() {
     // Routing geometry is sufficient to drive. Optional signs/scenery load without blocking.
     const model = buildModel(route,cityPack?.osm||{elements:[]});
     model.limited=model.matched<.75;model.detailsPending=!cityPack;model.cityPackVersion=cityPack?.version;model.cityPackSources=cityPack?.sources;
+    model.lod2Buildings=cityPack?.lod2?.buildings||[];
+    model.lod2Source=cityPack?.lod2?.source||null;
     S.model = S.baseModel = model;
     R.setRoute(model);
     showSummary(model);
@@ -193,6 +195,12 @@ function showSummary(m) {
     const source=document.createElement('div');source.className='hint';
     source.textContent='Data: '+[...new Set(m.cityPackSources.map(s=>s.attribution+' · '+s.licence))].join(' | ');
     $('summary').appendChild(source);
+  }
+  if(m.lod2Source){
+    const source=document.createElement('div');source.className='hint';
+    source.textContent=`${m.lod2Buildings.length} LoD2 buildings with mapped roof and wall surfaces. ${m.lod2Source.attribution}. `;
+    const link=document.createElement('a');link.href=m.lod2Source.datasetUrl;link.target='_blank';link.rel='noopener';link.textContent='LGLN dataset and licence';
+    source.appendChild(link);$('summary').appendChild(source);
   }
   if(m.terrain){
     const stats=terrainSummary(m.terrain);
@@ -284,6 +292,11 @@ function setCam(v) {
 
 // ---------------- events → thoughts / quiz ----------------
 let feedbackTimer;
+function quizOccurrence(key,event){
+  const object=event?.h||event?.turn||event;
+  const id=object?.id??event?.busStopId??object?.dist??event?.dist??Math.round(S.world?.ego.d??0);
+  return `${key}:${id}`;
+}
 function onEvent(type, d) {
   if(type==='practice'){
     updateScore();
@@ -300,26 +313,36 @@ function onEvent(type, d) {
   let qk = null;
   if(type==='approach'&&QUIZ[d.h.type]){
     qk=d.h.type;
+    if(d.h.type==='zebra'&&d.schoolChild&&d.h.schoolSafety?.mapped)qk='child_zebra';
     if(d.h.type==='signal'){
       const bikeLane=hasRightCycleLane(S.world.m.segAt(d.h.stopDist));
       qk=bikeLane?'signalbike':'redsignal';
     }
   }
+  if(type==='bus_depart'&&QUIZ.bus_depart)qk='bus_depart';
   if (type === 'turn' && (d.dir === 'left' || d.dir === 'right')) qk = d.dir;
   if (type === 'limit' && d.living) qk = 'living';
   else if (type === 'limit' && d.lim === 30) qk = 'limit30';
   const th = thoughtFor(type, type === 'turn' ? d : d);
-  if(qk&&$('chkQuiz').checked&&!S.asked.has(qk)){
+  if(qk&&$('chkQuiz').checked){
+    const occurrence=quizOccurrence(qk,d);
     S.pendingQuiz??=[];
-    if(!S.pendingQuiz.some(q=>q.key===qk)){
+    if(!S.asked.has(occurrence)&&!S.pendingQuiz.some(q=>q.id===occurrence)){
       const until=(d.h?.stopDist??d.dist??S.world.ego.d+20)+4;
-      S.pendingQuiz.push({key:qk,event:d,thought:th,until});
+      S.pendingQuiz.push({id:occurrence,key:qk,event:d,thought:th,until});
     }
   }
   if (th) think(th);
 }
 
 let thoughtTimer;
+function coachVoice(){
+  const voices=speechSynthesis.getVoices(),english=voices.filter(v=>/^en(?:-|_)/i.test(v.lang));
+  const british=english.filter(v=>/^en[-_]gb/i.test(v.lang));
+  return british.find(v=>/natural|neural|enhanced/i.test(v.name))
+    ||british.find(v=>v.default)||british[0]
+    ||english.find(v=>v.default)||english[0]||null;
+}
 function think(th) {
   if (!th) return;
   $('thought').classList.remove('hidden');
@@ -331,21 +354,24 @@ function think(th) {
   if ($('chkVoice').checked && 'speechSynthesis' in window) {
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(th.think);
-    u.lang = 'en-GB'; u.rate = 1.02;
+    const voice=coachVoice();
+    u.lang=voice?.lang||'en-GB';
+    if(voice)u.voice=voice;
+    u.rate=.94;u.pitch=.98;u.volume=1;
     speechSynthesis.speak(u);
   }
 }
 
 function checkSceneQuiz(w){
   if(S.paused||S.cam==='free'||!S.pendingQuiz?.length||!$('chkQuiz').checked||w.exam)return;
-  S.pendingQuiz=S.pendingQuiz.filter(q=>q.until>=w.ego.d&&!S.asked.has(q.key));
+  S.pendingQuiz=S.pendingQuiz.filter(q=>q.until>=w.ego.d&&!S.asked.has(q.id));
   for(const q of S.pendingQuiz){
     const context=quizContext(w,q.key,q.event);
     if(!context.ready)continue;
     // The rendered object must also project inside the visible part of the map
     // (not enough to merely have its data record in the world).
     if(!R.showQuizActor(w,context.actor,q.key))continue;
-    S.asked.add(q.key);S.pendingQuiz=S.pendingQuiz.filter(x=>x.key!==q.key);
+    S.asked.add(q.id);S.pendingQuiz=S.pendingQuiz.filter(x=>x.id!==q.id);
     askQuiz(q.key,q.thought,context.actor);return;
   }
 }
@@ -497,7 +523,7 @@ function hud(w, dt, blinkOn) {
   const nl = m.hazards.find(h => (h.type === 'signal' || h.type === 'pedsignal') && h.stopDist > e.d - 1 && h.stopDist < e.d + 120);
   const scenario=m.hazards.find(h=>h.scenario&&h.stopDist>=e.d-2&&h.stopDist-e.d<100);
   $('examScenario').classList.toggle('hidden',!scenario);
-  if(scenario)$('examScenario').textContent='SIMULATED EXERCISE · '+(scenario.type==='stop'?'STOP':'Traffic signal')+' · '+Math.max(0,Math.round(scenario.stopDist-e.d))+' m';
+  if(scenario)$('examScenario').textContent='SIMULATED EXERCISE · '+(scenario.examChild?'Child crossing':scenario.type==='stop'?'STOP':'Traffic signal')+' · '+Math.max(0,Math.round(scenario.stopDist-e.d))+' m';
   $('navLight').classList.toggle('hidden', !nl);
   if (nl) $('navLight').dataset.state = w.sig(nl);
   $('dash').classList.toggle('driver-compact', S.cam === 'driver');

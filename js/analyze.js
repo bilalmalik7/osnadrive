@@ -9,6 +9,43 @@ const RANK = {
   secondary: 4, secondary_link: 3, tertiary: 3, tertiary_link: 2, unclassified: 2,
   residential: 2, road: 2, living_street: 1, service: 0,
 };
+const SCHOOL_CROSSING_RADIUS_M = 100;
+
+function educationSite(e) {
+  const amenity=e.tags?.amenity;
+  if(!['school','kindergarten'].includes(amenity))return null;
+  const geometry=e.type==='node'&&Number.isFinite(e.lat)&&Number.isFinite(e.lon)
+    ? [[e.lat,e.lon]]
+    : e.geometry?.map(p=>[p.lat,p.lon]).filter(p=>p.every(Number.isFinite));
+  if(!geometry?.length)return null;
+  const p=geometry.length===1?geometry[0]:[
+    geometry.reduce((sum,q)=>sum+q[0],0)/geometry.length,
+    geometry.reduce((sum,q)=>sum+q[1],0)/geometry.length,
+  ];
+  return {id:e.id,amenity,name:e.tags.name||'',geometry,p};
+}
+
+function hasMappedSign(tags, code) {
+  return Object.entries(tags).some(([key,value])=>
+    (key==='traffic_sign'||key.startsWith('traffic_sign:'))
+    &&String(value).split(';').some(part=>part.trim()===code));
+}
+
+function distanceToEducationSite(p,site) {
+  const ring=site.geometry;
+  if(ring.length===1)return hav(p,ring[0]);
+  let inside=false;
+  for(let i=0,j=ring.length-1;i<ring.length;j=i++){
+    const [yi,xi]=ring[i],[yj,xj]=ring[j];
+    if((yi>p[0])!==(yj>p[0])&&p[1]<(xj-xi)*(p[0]-yi)/(yj-yi)+xi)inside=!inside;
+  }
+  if(inside)return 0;
+  let distance=Infinity;
+  for(let i=1;i<ring.length;i++)distance=Math.min(distance,proj(p,ring[i-1],ring[i]).d);
+  if(ring.length>2&&(ring[0][0]!==ring.at(-1)[0]||ring[0][1]!==ring.at(-1)[1]))
+    distance=Math.min(distance,proj(p,ring.at(-1),ring[0]).d);
+  return distance;
+}
 
 export function parseLimit(tags, fwd) {
   const hw = tags.highway || '';
@@ -107,8 +144,10 @@ export function buildModel(routeJson, osm, rng = Math.random) {
   let ids = r.legs[0].annotation && r.legs[0].annotation.nodes;
   if (!ids || ids.length !== N) ids = null;
 
-  const ways = [], pathWays=[], buildings = buildingFeatures(osm.elements), tagged = new Map();
+  const ways = [], pathWays=[], buildings = buildingFeatures(osm.elements), tagged = new Map(), educationSites=[];
   for (const e of osm.elements) {
+    const site=educationSite(e);
+    if(site)educationSites.push(site);
     if (e.type === 'way' && e.geometry && e.tags?.highway && e.nodes) {
       if(['footway','cycleway','pedestrian','path'].includes(e.tags.highway))pathWays.push(e);
       else if(RANK[e.tags.highway]!==undefined)ways.push(e);
@@ -273,7 +312,15 @@ export function buildModel(routeJson, osm, rng = Math.random) {
         ahead.signed = true;
       } else if (t.highway === 'crossing' || t.crossing) {
         if (t.crossing === 'traffic_signals' || t['crossing:signals'] === 'yes') push('pedsignal', dist, dist - 3);
-        else if (isZebra(t)) push('zebra', dist, dist - 3.5);
+        else if (isZebra(t)) {
+          const h=push('zebra', dist, dist - 3.5, {mappedTags:t});
+          if(h){
+            const nearest=educationSites.map(site=>({site,distance:distanceToEducationSite(h.p,site)}))
+              .sort((a,b)=>a.distance-b.distance)[0];
+            if(nearest?.distance<=SCHOOL_CROSSING_RADIUS_M)
+              h.schoolSafety={mapped:true,siteId:nearest.site.id,amenity:nearest.site.amenity,name:nearest.site.name,distanceM:nearest.distance};
+          }
+        }
         else if (t.crossing !== 'no') push('crossing', dist, dist - 2);
       } else if (t.railway === 'level_crossing' || t.railway === 'crossing') {
         push('rail', dist, dist - 8);
@@ -293,7 +340,7 @@ export function buildModel(routeJson, osm, rng = Math.random) {
       if (d === null) continue;
       if (t.highway === 'traffic_signals') push('signal', d, d - 1);
       else if (t.highway === 'stop' || t.highway === 'give_way') push(t.highway, d, d - 0.5);
-      else if (isZebra(t)) push('zebra', d, d - 3.5);
+      else if (isZebra(t)) push('zebra', d, d - 3.5, {mappedTags:t});
       else if (t.railway === 'level_crossing') push('rail', d, d - 8);
     }
   }
@@ -424,11 +471,16 @@ export function buildModel(routeJson, osm, rng = Math.random) {
   }
 
   const trees = [...tagged.values()].filter(n => n.tags.natural === 'tree').map(n => [n.lat, n.lon]);
+  const childWarningSigns=[...tagged.values()].filter(n=>hasMappedSign(n.tags,'DE:136')&&Number.isFinite(n.lat)&&Number.isFinite(n.lon))
+    .map(n=>{
+      const p=[n.lat,n.lon],dist=line.project(p,35);
+      return dist===null?null:{id:n.id,p,dist,code:'DE:136',tags:n.tags,mapped:true};
+    }).filter(Boolean);
   const parked = parkedCars({ seg, cum, total: line.total, hazards: hz, turns, junctions }, rng);
 
   const coverage = predicate => seg.reduce((sum,s,i)=>sum+(predicate(s)?cum[i+1]-cum[i]:0),0)/Math.max(1,line.total);
   return {
-    line, coords, seg, roadWays: ways, pathWays, buildings, hazards: hz, turns, junctions, rbExits, limitSigns, prioritySigns, trees, parked,
+    line, coords, seg, roadWays: ways, pathWays, buildings, hazards: hz, turns, junctions, rbExits, limitSigns, prioritySigns, trees, parked, childWarningSigns,
     total: line.total, duration: r.duration, matched: coverage(s=>s.matched),
     measured: coverage(s=>s.measuredWidth),
     speedCoverage: coverage(s=>s.speedMapped),

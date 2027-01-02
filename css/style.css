@@ -301,3 +301,31 @@ body:has(#btnCruise:not(.hidden)):has(#driverControls:not(.hidden)) #thought {bo
 @media(max-width:900px){#modal.quiz-scene{place-items:end center;padding:8px;background:linear-gradient(180deg,transparent 48%,#07121d66)}#modal.quiz-scene .card{width:calc(100vw - 16px);max-height:44dvh;padding:15px}#modal.quiz-scene h2{font-size:17px;margin-bottom:8px}#modal.quiz-scene .opt{padding:9px;font-size:13px;margin:6px 0}}
 
 .terrain-panel{margin-top:12px;padding:12px;border-radius:12px;background:#eef7f4;color:#244b46;border:1px solid #d5e9e3}.terrain-panel strong{font-size:12px}.terrain-range{font-size:20px;font-weight:800;margin:3px 0}.terrain-panel canvas{display:block;width:100%;height:auto}.terrain-panel .hint{font-size:11px;line-height:1.35}.terrain-panel a{display:block;color:#12675e;margin-top:5px}
+.lod2-attribution {
+  position: absolute;
+  z-index: 8;
+  top: 205px;
+  right: 12px;
+  max-width: 220px;
+  padding: 5px 7px;
+  border: 1px solid rgba(32, 48, 62, .2);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, .9);
+  color: #233847;
+  font-size: 9px;
+  line-height: 1.35;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, .15);
+}
+.lod2-attribution:hover { background: #fff; }
+body:has(#driverControls:not(.hidden)) .lod2-attribution {
+  top: 50vh;
+  max-width: none;
+  white-space: nowrap;
+  font-size: 0;
+}
+body:has(#driverControls:not(.hidden)) .lod2-attribution::after {
+  content: attr(data-compact);
+  font-size: 9px;
+}

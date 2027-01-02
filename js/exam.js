@@ -19,6 +19,8 @@ export function examModel(base){
   };
   if(!m.hazards.some(h=>h.type==='stop'))challenge('stop',m.total*.25);
   if(!m.hazards.some(h=>h.type==='signal'||h.type==='pedsignal'))challenge('signal',m.total*.55);
+  const childCrossing=m.hazards.find(h=>h.type==='zebra'&&!h.inferred&&h.stopDist>=12&&h.stopDist<m.total-6);
+  if(childCrossing){childCrossing.examChild=true;childCrossing.scenario=true;}
   m.hazards.sort((a,b)=>a.stopDist-b.stopDist);
   // A simulator-only 30 km/h assessment throughout unmapped sections.
   m.segAt=d=>{const s=base.segAt(d);return s.speedMapped?s:{...s,limit:30,speedMapped:true,scenarioLimit:true};};

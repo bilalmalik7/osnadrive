@@ -13,6 +13,7 @@
         52.2838,
         8.023
       ],
+      "lod2": "buildings/neumarkt-westerberg.json.gz",
       "encoding": "gzip"
     },
     {
@@ -25,6 +26,7 @@
         52.2727,
         8.0449
       ],
+      "lod2": "buildings/neumarkt-westerberg.json.gz",
       "encoding": "gzip"
     }
   ],

@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {gunzipSync} from 'node:zlib';
 import {buildModel} from '../js/analyze.js';
+import {examModel} from '../js/exam.js';
 import {World} from '../js/sim.js';
 import {inputState} from '../js/practice.js';
 import {local,hav} from '../js/geo.js';
+import {thoughtFor} from '../js/content.js';
 
 // Synthetic geometry for isolated scheduling tests. Not survey/field claims.
 const origin=[52.27,8.04], j=local(origin,0,100,0), end=local(j,0,150,0);
@@ -20,6 +22,54 @@ function fixture(opts={}){
   m.hazards=[h];
   return {m,w,h,east,west};
 }
+
+test('mapped bus dwells with hazards, signals before pulling out, and announces the departure once',()=>{
+  const {m,w}=fixture();
+  const stop={id:'bus-stop',type:'bus',dist:110,stopDist:100};
+  m.hazards.push(stop);
+  assert.equal(w.spawnBusAtStop({...stop,dist:m.total-10}),false,'do not spawn a long bus too close to route end');
+  assert.equal(w.spawnBusAtStop(stop),true);
+  const bus=w.vehicles.find(v=>v.kind==='bus');
+  assert.ok(bus);
+  assert.equal(bus.kind,'bus');
+  assert.equal(bus.len,10.5);
+  assert.equal(bus.wid,2.5);
+  assert.equal(bus.hazards,true);
+
+  w.t=7.9;w.ctrlFwd(bus,null);
+  assert.equal(bus.leaving,false);
+  assert.equal(bus.hazards,true);
+  w.t=8;w.ctrlFwd(bus,null);
+  assert.equal(bus.leaving,true);
+  assert.equal(bus.hazards,false);
+  assert.equal(bus.blink,-1,'left indicator starts two seconds before scheduled departure');
+  w.t=9.9;w.ctrlFwd(bus,null);
+  assert.equal(bus.leaving,true);
+
+  const follower=w.mkVeh('fwd',95,{v:8,len:4.4});
+  w.t=10;const held=w.ctrlFwd(bus,null);
+  assert.equal(held.tv,0,'bus waits while a nearby vehicle is still moving up behind it');
+  assert.equal(bus.busDepartureAt,undefined);
+  assert.equal(bus.blink,-1,'indicator remains on while waiting for a safe gap');
+  follower.v=0;
+  w.t=11;const departing=w.ctrlFwd(bus,null);
+  assert.ok(departing.tv>0,'bus pulls out once the follower has yielded');
+  assert.equal(bus.busDepartureAt,11);
+  w.t=12.6;w.ctrlFwd(bus,null);
+  assert.equal(bus.leaving,true);
+  w.t=13.6;w.ctrlFwd(bus,null);
+  assert.equal(bus.leaving,false);
+  assert.equal(bus.blink,0);
+
+  const events=[];
+  w.on((type,data)=>events.push({type,data}));
+  w.t=12.6;bus.leaving=true;bus.blink=-1;w.ego.d=90;
+  w.egoLogic();
+  assert.equal(events.filter(x=>x.type==='bus_depart').length,1);
+  assert.equal(events.find(x=>x.type==='bus_depart').data.busStopId,stop.id);
+  w.egoLogic();
+  assert.equal(events.filter(x=>x.type==='bus_depart').length,1);
+});
 
 test('cross traffic requires a lawful mapped outgoing arm and reserves the junction',()=>{
   const {w,h,west}=fixture();
@@ -80,10 +130,72 @@ test('following guard prevents bumper overlap when braking would otherwise be to
   assert.equal(w.ego.v,0);assert.equal(opposite.v,0);
 });
 
+test('school child is a smaller, slower simulated walker only at a mapped nearby school zebra',()=>{
+  const crossing={type:'node',id:2,lat:j[0],lon:j[1],tags:{highway:'crossing',crossing:'zebra','crossing:markings':'zebra'}};
+  const schoolGeometry=[local(j,0,-10,50),local(j,0,10,50),local(j,0,10,70),local(j,0,-10,70),local(j,0,-10,50)]
+    .map(([lat,lon])=>({lat,lon}));
+  const school={type:'way',id:91,geometry:schoolGeometry,tags:{amenity:'kindergarten',name:'Mapped Kita'}};
+  const signPoint=local(j,0,0,5);
+  const warning={type:'node',id:92,lat:signPoint[0],lon:signPoint[1],tags:{'traffic_sign:forward':'DE:136;DE:205'}};
+  const m=buildModel(routing,{elements:[...osm.elements,crossing,school,warning]},()=>.5);
+  const h=m.hazards.find(x=>x.type==='zebra');
+  assert.equal(h.schoolSafety.mapped,true);
+  assert.equal(h.schoolSafety.siteId,school.id);
+  assert.ok(h.schoolSafety.distanceM<100);
+  assert.equal(m.childWarningSigns.length,1);
+  assert.deepEqual(m.childWarningSigns[0].p,signPoint,'sign visual anchor is the explicit mapped point');
+
+  const w=new World(m,{density:0,manual:true,input:inputState()});
+  assert.equal(w.spawnPed(h,6),true);
+  const child=w.agents[0];
+  assert.equal(child.child,true);
+  assert.equal(child.schoolSiteId,school.id);
+  assert.ok(child.v>=.9&&child.v<=1.1);
+  assert.ok(child.delay>=1.5,'waits at the kerb before beginning to cross');
+  assert.match(thoughtFor('approach',{h,schoolChild:true}).think,/simulated child/i);
+  assert.doesNotMatch(thoughtFor('approach',{h,schoolChild:false}).think,/simulated child/i);
+});
+
+test('school proximity alone creates neither a child crossing nor a child-warning sign',()=>{
+  const crossing={type:'node',id:2,lat:j[0],lon:j[1],tags:{highway:'crossing',crossing:'zebra'}};
+  const schoolPoint=local(j,0,0,101);
+  const school={type:'node',id:91,lat:schoolPoint[0],lon:schoolPoint[1],tags:{amenity:'school'}};
+  const nearMissSign={type:'node',id:92,lat:j[0],lon:j[1],tags:{traffic_sign:'DE:136-10'}};
+  const m=buildModel(routing,{elements:[...osm.elements,crossing,school,nearMissSign]},()=>.5);
+  const h=m.hazards.find(x=>x.type==='zebra');
+  assert.equal(h.schoolSafety,undefined);
+  assert.deepEqual(m.childWarningSigns,[]);
+  const w=new World(m,{density:0,manual:true,input:inputState()});
+  assert.equal(w.spawnPed(h,6),true);
+  assert.equal(w.agents[0].child,false);
+  assert.equal(w.spawnPed({...h,type:'crossing'},6),false,'child and ordinary walkers are not spawned at unmarked crossings');
+});
+
+test('mock exam child is explicitly simulated at an existing mapped zebra only',()=>{
+  const crossing={type:'node',id:2,lat:j[0],lon:j[1],tags:{highway:'crossing',crossing:'zebra'}};
+  const base=buildModel(routing,{elements:[...osm.elements,crossing]},()=>.5);
+  const exam=examModel(base),h=exam.hazards.find(x=>x.type==='zebra');
+  assert.equal(h.examChild,true);
+  assert.equal(h.scenario,true);
+  assert.equal(base.hazards.find(x=>x.type==='zebra').examChild,undefined,'the real route remains unchanged');
+  const w=new World(exam,{density:1,manual:true,input:inputState()});
+  w.ego.d=h.stopDist-30;
+  w.spawnLogic(.1);
+  assert.equal(w.agents[0].child,true);
+  assert.equal(w.agents[0].schoolSiteId,'mock-exam');
+  assert.equal(w.spawnPed({...h,type:'crossing'},6),false,'the exercise cannot move to an unmarked crossing');
+});
+
 function seeded(seed){let s=seed;return()=>((s=Math.imul(s,1664525)+1013904223>>>0)/2**32);}
 // Genuine locally stored pilot routes, no live APIs. High-density seeded
 // integration tests cover finite positions, completion and observed gaps.
 for(const id of ['neumarkt-westerberg','westerberg-neumarkt']){
+  test(`pilot ${id} does not infer a school crossing or DE:136 sign`,()=>{
+    const path=new URL(`../data/osnabrueck/routes/${id}.json.gz`,import.meta.url);
+    const pack=JSON.parse(gunzipSync(readFileSync(path))),m=buildModel(pack.routing,pack.osm,()=>.5);
+    assert.equal(m.hazards.filter(h=>h.schoolSafety).length,0);
+    assert.deepEqual(m.childWarningSigns,[]);
+  });
   for(const manual of [false,true])test(`real pilot ${id} dense ${manual?'assisted':'guided'} replay`,()=>{
     const path=new URL(`../data/osnabrueck/routes/${id}.json.gz`,import.meta.url);
     const pack=JSON.parse(gunzipSync(readFileSync(path))), oldRandom=Math.random;
@@ -91,7 +203,7 @@ for(const id of ['neumarkt-westerberg','westerberg-neumarkt']){
     try{
       const w=new World(buildModel(pack.routing,pack.osm,Math.random),{density:3,manual,input:{...inputState(),cruise:manual}});
       let seenVehicles=0, minGap=Infinity,crossCars=new Set();
-      for(let i=0;i<30000&&!w.done;i++){
+      for(let i=0;i<32000&&!w.done;i++){
         const prev=new Map(w.agents.map(a=>[a.id,a.s]));w.step(.04);
         assert.ok(Number.isFinite(w.ego.d)&&Number.isFinite(w.ego.v));
         seenVehicles=Math.max(seenVehicles,w.vehicles.length);

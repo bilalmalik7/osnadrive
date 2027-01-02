@@ -1,6 +1,7 @@
 // Versioned, self-hosted reference-city routes. A missing pack is not a fake route.
 // Coordinates in the manifest use [latitude, longitude]; router geometry is [lon,lat].
 import { hav } from './geo.js';
+import { validateLod2Bundle } from './lod2.js';
 export const CITY_PACK_URL='./data/osnabrueck/manifest.json';
 const finitePoint=p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite)&&Math.abs(p[0])<=90&&Math.abs(p[1])<=180;
 const idOk=s=>typeof s==='string'&&/^[a-z0-9-]+$/.test(s);
@@ -10,6 +11,7 @@ export function validateCityManifest(m){
   for(const entry of m.routes){
     if(!idOk(entry.id)||ids.has(entry.id)||!finitePoint(entry.from)||!finitePoint(entry.to))throw new Error('Invalid city-pack route entry');
     if(entry.encoding!==undefined&&entry.encoding!=='gzip')throw new Error('Unsupported route encoding');
+    if(entry.lod2!==undefined&&!/^buildings\/[a-z0-9][a-z0-9-]*\.json\.gz$/.test(entry.lod2))throw new Error('Invalid LGLN building bundle path');
     ids.add(entry.id);
   }
   return m;
@@ -26,6 +28,12 @@ export function validateCityRoute(pack,entry){
   if(!Array.isArray(pack.osm?.elements)||!pack.osm.elements.some(e=>e.type==='way'&&e.tags?.highway&&e.geometry?.length>1))throw new Error('Missing mapped road data');
   return pack;
 }
+async function responseJson(response,compressed){
+  if(!compressed)return response.json();
+  const bytes=new Uint8Array(await response.arrayBuffer());
+  const body=bytes[0]===31&&bytes[1]===139 ? new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))) : new Response(bytes);
+  return body.json();
+}
 export async function loadCityRoute(a,b,{fetcher=globalThis.fetch,manifestURL=CITY_PACK_URL}={}){
   if(!finitePoint(a)||!finitePoint(b))return null;
   // Do not request a city manifest for Germany-wide searches.
@@ -39,13 +47,16 @@ export async function loadCityRoute(a,b,{fetcher=globalThis.fetch,manifestURL=CI
     const base=manifestURL.slice(0,manifestURL.lastIndexOf('/')+1);
     const rr=await fetcher(base+'routes/'+entry.id+'.json'+(entry.encoding==='gzip'?'.gz':''),{signal:AbortSignal.timeout(8000)});
     if(!rr.ok)return null;
-    let data;
-    if(entry.encoding==='gzip'){
-      const bytes=new Uint8Array(await rr.arrayBuffer());
-      const body=bytes[0]===31&&bytes[1]===139 ? new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))) : new Response(bytes);
-      data=await body.json();
-    }else data=await rr.json();
+    const data=await responseJson(rr,entry.encoding==='gzip');
     const pack=validateCityRoute(data,entry);
-    return {...pack,version:manifest.version};
+    let lod2=null;
+    if(entry.lod2){
+      try{
+        const lr=await fetcher(base+entry.lod2,{signal:AbortSignal.timeout(10000)});
+        if(!lr.ok)throw new Error(`LGLN building bundle request failed (${lr.status})`);
+        lod2=validateLod2Bundle(await responseJson(lr,true),entry.id);
+      }catch(err){console.warn('LGLN LoD2 scenery unavailable; using mapped OSM buildings',err);}
+    }
+    return {...pack,version:manifest.version,lod2};
   }catch(err){console.warn('City route bundle unavailable or invalid; falling back to live routing',err);return null;}
 }
