@@ -60,6 +60,18 @@ class OfflineImporterTest(unittest.TestCase):
         ids,_,_=m.route(self.nodes,g,inc,m.Restrictions(restrictions,self.ways),self.nodes[1][0],self.nodes[3][0])
         self.assertEqual(ids,[1,4,3])
 
+    def test_reachable_snap_avoids_parking(self):
+        # Destination 4 is closest but only reachable via a parking aisle.
+        # The importer must select a nearby reachable mapped public street instead.
+        nodes={1:((52,8),{}),2:((52,8.001),{}),
+               3:((52,8.002),{}),4:((52,8.0021),{}),5:((52,8.0022),{})}
+        ways={100:([1,2,3],{"highway":"residential"}),
+              200:([3,4],{"highway":"service","service":"parking_aisle"}),
+              300:([4,5],{"highway":"residential"})}
+        g,inc=m.graph_from(nodes,ways)
+        ids,_,snap=m.route(nodes,g,inc,m.Restrictions([],ways),nodes[1][0],nodes[4][0],ways)
+        self.assertEqual(ids,[1,2,3]); self.assertGreater(snap[1],0)
+
     def test_xml_and_incomplete_cli(self):
         # A tiny, intentionally fictitious source. The production six routes must fail.
         with tempfile.TemporaryDirectory() as td:

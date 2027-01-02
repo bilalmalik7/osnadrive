@@ -120,6 +120,10 @@ def graph_from(nodes, ways):
     for wid, (refs, t) in ways.items():
         if t.get("highway") not in CAR_SPEED or not access(t) or t.get("area") == "yes":
             continue
+        # School drives should not detour through parking aisles/driveways/garages.
+        if t["highway"]=="service" and (not t.get("name") or t.get("service") in
+                ("parking_aisle","driveway","drive-through") or t.get("tunnel")=="yes"):
+            continue
         if any(n not in nodes for n in refs):  # incomplete extract; do not infer missing geometry
             continue
         d = direction(t)
@@ -180,7 +184,7 @@ class Restrictions:
         return True
 
 
-def nearest(point, candidate_ids, nodes, restrictions, graph, is_start, preferred=None):
+def nearby(point, candidate_ids, nodes, restrictions, graph, is_start, preferred=None):
     scored = []
     for nid in candidate_ids:
         if is_start and not any(e[1] not in restrictions.blocked_ways for e in graph[nid]):
@@ -190,7 +194,7 @@ def nearest(point, candidate_ids, nodes, restrictions, graph, is_start, preferre
             scored.append((d,nid))
     if not scored:
         raise ValueError("No accessible mapped graph node within 120 m")
-    return min(scored,key=lambda item:(item[1] not in preferred,item[0])) if preferred else min(scored)
+    return sorted(scored,key=lambda item:(item[1] not in preferred,item[0],item[1])) if preferred else sorted(scored)
 
 
 def route(nodes, graph, incoming, restrictions, start, end, ways=None):
@@ -202,38 +206,44 @@ def route(nodes, graph, incoming, restrictions, start, end, ways=None):
                 t=ways[e[1]][1]
                 if t["highway"]!="service" and t.get("tunnel")!="yes" and e[1] not in restrictions.blocked_ways:
                     public_out.add(nid); public_in.add(e[0])
-    dstart, src = nearest(start, graph.keys(), nodes, restrictions, graph, True,public_out)
-    dend, dst = nearest(end, incoming, nodes, restrictions, graph, False,public_in)
-    first = (src, None, None)
-    cost, trace = {first:0}, {}
-    seq = itertools.count()
-    queue = [(0,next(seq),first)]
-    while queue:
-        best, _, state = heapq.heappop(queue)
-        if best != cost[state]:
-            continue
-        node, prev, wid = state
-        if node == dst:
-            edges, ids = [], [node]
-            while state != first:
-                state, edge = trace[state]
-                edges.append(edge)
-                ids.append(state[0])
-            ids.reverse(); edges.reverse()
-            distance = sum(e[2] for e in edges)
-            if not 30 <= distance <= 12000:
-                raise ValueError(f"Route length {distance:.1f} m outside pack limits")
-            return ids, edges, [dstart,dend]
-        for edge in graph.get(node, []):
-            if not restrictions.allows(node, prev, wid, edge):
+    starts = nearby(start,graph.keys(),nodes,restrictions,graph,True,public_out)
+    ends = nearby(end,incoming,nodes,restrictions,graph,False,public_in)
+    targets = {nid:(rank,d) for rank,(d,nid) in enumerate(ends)}
+    for dstart,src in starts:
+        first=(src,None,None)
+        cost,trace={first:0},{}
+        seq=itertools.count()
+        queue=[(0,next(seq),first)]
+        found={}
+        while queue:
+            best,_,state=heapq.heappop(queue)
+            if best != cost[state]:
                 continue
-            dest, next_way, _, seconds = edge
-            nxt = (dest, node, next_way)
-            nc = best+seconds
-            if nc < cost.get(nxt, math.inf):
-                cost[nxt] = nc; trace[nxt] = (state,edge)
-                heapq.heappush(queue, (nc,next(seq),nxt))
-    raise ValueError("No car-access route between snapped source nodes")
+            node,prev,wid=state
+            if node in targets and node != src and node not in found:
+                found[node]=state
+                if targets[node][0]==0:
+                    break
+            for edge in graph.get(node,[]):
+                if not restrictions.allows(node,prev,wid,edge):
+                    continue
+                dest,next_way,_,seconds=edge
+                nxt=(dest,node,next_way)
+                nc=best+seconds
+                if nc < cost.get(nxt,math.inf):
+                    cost[nxt]=nc; trace[nxt]=(state,edge)
+                    heapq.heappush(queue,(nc,next(seq),nxt))
+        for dst in sorted(found,key=lambda nid:targets[nid][0]):
+            state=found[dst]
+            edges,ids=[],[dst]
+            while state!=first:
+                state,edge=trace[state]
+                edges.append(edge);ids.append(state[0])
+            ids.reverse(); edges.reverse()
+            distance=sum(e[2] for e in edges)
+            if 30<=distance<=12000:
+                return ids,edges,[dstart,targets[dst][1]]
+    raise ValueError("No valid car-access route between mapped nodes within the endpoint tolerances")
 
 
 def make_routing(ids, edges, snap, nodes, ways):
