@@ -27,6 +27,7 @@ namespace OsnaDrive
                     camera.gameObject.SetActive(false);
                 PilotWorld.Build(data);
                 LearnerVehicle learner = LearnerVehicle.Create(data.startPosition, Quaternion.LookRotation(data.startForward, Vector3.up));
+                PilotGraphics.Install(learner);
                 PilotTraining.Create(data, learner);
                 Debug.Log($"OsnaDrive native pilot: {data.routeId}, {data.lengthMetres:F0} m, {data.roads.Length} road polygons, {data.buildings.Length} buildings.");
             }

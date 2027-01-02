@@ -58,36 +58,42 @@ namespace OsnaDrive
 
         static void ConfigureLighting()
         {
+            // Neutral clear daylight is a visual scenario, not live local weather.
             Light existing = UnityEngine.Object.FindFirstObjectByType<Light>();
             if (existing == null)
             {
                 var sun = new GameObject("Afternoon daylight").AddComponent<Light>();
                 sun.type = LightType.Directional;
-                sun.transform.rotation = Quaternion.Euler(43f, -39f, 0f);
-                sun.color = new Color(1f, .94f, .83f);
-                sun.intensity = 1.2f;
+                sun.transform.rotation = Quaternion.Euler(49f, -32f, 0f);
+                sun.color = new Color(1f, .965f, .91f);
+                sun.intensity = 1.10f;
                 sun.shadows = LightShadows.Soft;
                 sun.shadowStrength = .8f;
                 sun.shadowBias = .045f;
                 sun.shadowNormalBias = .25f;
+                RenderSettings.sun = sun;
             }
+            else if(existing.type==LightType.Directional) RenderSettings.sun=existing;
             RenderSettings.ambientMode = AmbientMode.Trilight;
-            RenderSettings.ambientSkyColor = new Color(.68f,.75f,.82f);
-            RenderSettings.ambientEquatorColor = new Color(.44f,.47f,.49f);
-            RenderSettings.ambientGroundColor = new Color(.30f,.29f,.26f);
+            RenderSettings.ambientSkyColor = new Color(.59f,.69f,.82f);
+            RenderSettings.ambientEquatorColor = new Color(.37f,.40f,.43f);
+            RenderSettings.ambientGroundColor = new Color(.23f,.22f,.20f);
+            RenderSettings.ambientIntensity = .95f;
+            RenderSettings.defaultReflectionMode = DefaultReflectionMode.Skybox;
+            RenderSettings.reflectionIntensity = .78f;
             RenderSettings.fog = true;
             RenderSettings.fogMode = FogMode.ExponentialSquared;
             RenderSettings.fogColor = new Color(.68f,.75f,.82f);
-            RenderSettings.fogDensity = .00135f;
+            RenderSettings.fogDensity = .00105f;
             Shader skyShader = Shader.Find("Skybox/Procedural");
             if (skyShader != null)
             {
                 var sky = new Material(skyShader) { name = "Neutral daylight sky" };
-                sky.SetFloat("_SunSize", .025f);
-                sky.SetFloat("_AtmosphereThickness", .95f);
-                sky.SetColor("_SkyTint", new Color(.54f,.66f,.78f));
-                sky.SetColor("_GroundColor", new Color(.49f,.50f,.46f));
-                sky.SetFloat("_Exposure", 1.12f);
+                sky.SetFloat("_SunSize", .035f);
+                sky.SetFloat("_AtmosphereThickness", .93f);
+                sky.SetColor("_SkyTint", new Color(.56f,.66f,.80f));
+                sky.SetColor("_GroundColor", new Color(.45f,.46f,.43f));
+                sky.SetFloat("_Exposure", 1.03f);
                 RenderSettings.skybox = sky;
             }
         }
@@ -235,7 +241,13 @@ namespace OsnaDrive
                 if(!inside || !Inside(new Vector2(x,y),polygon)) continue;
                 Vector3 p=origin+horizontal*x+Vector3.up*y+normal*.013f;
                 AddRect(batches,Materials.Frame,p,horizontal,Vector3.up,hx+frame,hy+frame,normal);
-                AddRect(batches,Materials.Window,p+normal*.008f,horizontal,Vector3.up,hx,hy,normal);
+                int glass=Materials.WindowBase+Variant(p,Materials.WindowCount);
+                AddRect(batches,glass,p+normal*.012f,horizontal,Vector3.up,hx,hy,normal);
+                // Frame and mullion details within the facade outline, all
+                // decorative rather than observed windows. Opaque glazing
+                // avoids transparency sort cost for thousands of city panes.
+                if(hx>.48f)
+                    AddRect(batches,Materials.Frame,p+normal*.018f,horizontal,Vector3.up,.025f,hy,normal);
             }
         }
 
@@ -434,6 +446,9 @@ namespace OsnaDrive
                 obj.transform.SetParent(parent,false);
                 var mesh=new Mesh {name=name, indexFormat=vertices.Count>65535?IndexFormat.UInt32:IndexFormat.UInt16};
                 mesh.SetVertices(vertices);mesh.SetNormals(normals);mesh.SetUVs(0,uv);mesh.SetTriangles(triangles,0,true);
+                // Tangent frames are required for URP Lit normal maps. The
+                // original analytic face normals remain intact.
+                if(material.IsKeywordEnabled("_NORMALMAP")) mesh.RecalculateTangents();
                 obj.AddComponent<MeshFilter>().sharedMesh=mesh;
                 var renderer=obj.AddComponent<MeshRenderer>();
                 renderer.sharedMaterial=material;
@@ -479,31 +494,50 @@ namespace OsnaDrive
 
         class Materials
         {
-            public const int Road=0,Curb=1,Foot=2,Cycle=3,Paint=4,Ground=5,Window=6,Frame=7;
-            public const int WallBase=10,WallCount=8,RoofBase=20,RoofCount=4;
+            public const int Road=0,Curb=1,Foot=2,Cycle=3,Paint=4,Ground=5,Frame=7;
+            public const int WallBase=10,WallCount=8,RoofBase=20,RoofCount=4,WindowBase=26,WindowCount=3;
             readonly Dictionary<int,Material> map=new Dictionary<int,Material>();
             public static bool IsBuilding(int key)=>key>=WallBase&&key<WallBase+WallCount || key>=RoofBase&&key<RoofBase+RoofCount;
             public Material Get(int key)=>map[key];
 
             public Materials()
             {
-                map[Road]=Make("Asphalt · fine aggregate",new Color(.235f,.245f,.255f),.12f,true,1f,17);
-                map[Curb]=Make("Curb outline · pale concrete",new Color(.53f,.52f,.49f),.13f,true,2f,23);
-                map[Foot]=Make("Footpath · paving",new Color(.59f,.565f,.53f),.12f,true,1.3f,29);
-                map[Cycle]=Make("Mapped cycle path · neutral paving",new Color(.43f,.35f,.32f),.15f,true,1.3f,31);
-                map[Paint]=Make("Lane guides · inferred paint",new Color(.88f,.88f,.82f),.15f,false,1f,0);
-                map[Ground]=Make("Context · neutral grass/soil fill",new Color(.43f,.46f,.33f),.08f,true,.3f,37);
-                map[Window]=Make("Decorative façade glazing",new Color(.20f,.30f,.36f),.63f,false,1f,0);
-                map[Frame]=Make("Decorative window frame",new Color(.68f,.68f,.65f),.16f,false,1f,0);
-                Color[] walls={new Color(.76f,.72f,.64f),new Color(.74f,.68f,.57f),new Color(.67f,.55f,.45f),
-                    new Color(.78f,.77f,.71f),new Color(.61f,.61f,.57f),new Color(.72f,.59f,.48f),
+                // Values are PBR material tints and roughness estimates only.
+                // All finishes are original visual placeholders, not street
+                // survey records. Surface textures repeat in physical metres.
+                map[Road]=Make("Asphalt · compact aggregate",new Color(.22f,.23f,.24f),.14f,CitySurfaceTextures.Finish.Asphalt,1.3f,.62f);
+                map[Curb]=Make("Curb outline · pale concrete",new Color(.53f,.52f,.49f),.18f,CitySurfaceTextures.Finish.Concrete,1.3f,.30f);
+                map[Foot]=Make("Footpath · neutral paving",new Color(.60f,.58f,.545f),.21f,CitySurfaceTextures.Finish.Paving,1f,.40f);
+                map[Cycle]=Make("Mapped cycle path · neutral paving",new Color(.46f,.43f,.40f),.19f,CitySurfaceTextures.Finish.Asphalt,1.45f,.45f);
+                map[Paint]=Make("Lane guides · inferred paint",new Color(.88f,.88f,.82f),.27f,CitySurfaceTextures.Finish.Paint,2f,.18f);
+                map[Ground]=Make("Context · neutral grass/soil fill",new Color(.43f,.46f,.33f),.09f,CitySurfaceTextures.Finish.Terrain,.20f,.30f);
+                map[Frame]=Make("Decorative window frame",new Color(.65f,.67f,.66f),.27f,null,1f,0f);
+                map[WindowBase]=Make("Decorative glass · slate",new Color(.19f,.28f,.34f),.84f,null,1f,0f,.12f);
+                map[WindowBase+1]=Make("Decorative glass · pale sky",new Color(.26f,.36f,.42f),.78f,null,1f,0f,.12f);
+                map[WindowBase+2]=Make("Decorative glass · shadow",new Color(.135f,.19f,.24f),.87f,null,1f,0f,.13f);
+
+                Color[] walls={new Color(.76f,.72f,.64f),new Color(.74f,.68f,.57f),new Color(.67f,.45f,.34f),
+                    new Color(.78f,.77f,.71f),new Color(.61f,.61f,.57f),new Color(.72f,.50f,.36f),
                     new Color(.81f,.78f,.69f),new Color(.56f,.48f,.42f)};
-                for(int i=0;i<walls.Length;i++) map[WallBase+i]=Make($"Facade finish {i+1}",walls[i],.14f,true,.85f,60+i);
+                var finishes=new[] {CitySurfaceTextures.Finish.Plaster,CitySurfaceTextures.Finish.Stone,CitySurfaceTextures.Finish.Brick,
+                    CitySurfaceTextures.Finish.Plaster,CitySurfaceTextures.Finish.Concrete,CitySurfaceTextures.Finish.Brick,
+                    CitySurfaceTextures.Finish.Plaster,CitySurfaceTextures.Finish.Stone};
+                for(int i=0;i<walls.Length;i++)
+                {
+                    bool masonry=finishes[i]==CitySurfaceTextures.Finish.Brick||finishes[i]==CitySurfaceTextures.Finish.Stone;
+                    map[WallBase+i]=Make($"Facade finish {i+1} · {finishes[i]}",walls[i],.14f,finishes[i],
+                        masonry?1f:.68f,masonry?.40f:.24f);
+                }
                 Color[] roofs={new Color(.34f,.32f,.30f),new Color(.44f,.27f,.22f),new Color(.36f,.25f,.22f),new Color(.39f,.39f,.39f)};
-                for(int i=0;i<roofs.Length;i++)map[RoofBase+i]=Make($"Roof finish {i+1}",roofs[i],.18f,true,1.5f,80+i);
+                for(int i=0;i<roofs.Length;i++)
+                {
+                    var finish=i==0||i==3?CitySurfaceTextures.Finish.RoofMembrane:CitySurfaceTextures.Finish.RoofTile;
+                    map[RoofBase+i]=Make($"Roof finish {i+1} · {finish}",roofs[i],.24f,finish,1f,.44f);
+                }
             }
 
-            static Material Make(string name,Color color,float smooth,bool textured,float tiling,int seed)
+            static Material Make(string name,Color color,float smooth,CitySurfaceTextures.Finish? finish,
+                float tiling,float normalStrength,float metallic=0f)
             {
                 Shader shader=GraphicsSettings.currentRenderPipeline!=null
                     ?Shader.Find("Universal Render Pipeline/Lit"):Shader.Find("Standard");
@@ -515,21 +549,22 @@ namespace OsnaDrive
                 if(mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor",color);
                 if(mat.HasProperty("_Smoothness"))mat.SetFloat("_Smoothness",smooth);
                 if(mat.HasProperty("_Glossiness"))mat.SetFloat("_Glossiness",smooth);
-                if(mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic",0);
-                if(textured)
+                if(mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic",metallic);
+                if(mat.HasProperty("_OcclusionStrength")) mat.SetFloat("_OcclusionStrength",1f);
+                if(mat.HasProperty("_EnvironmentReflections")) mat.SetFloat("_EnvironmentReflections",1f);
+                if(mat.HasProperty("_SpecularHighlights")) mat.SetFloat("_SpecularHighlights",1f);
+                if(finish.HasValue)
                 {
-                    var noise = new Texture2D(64,64,TextureFormat.RGBA32,true,true)
-                        {name=name+" grain", wrapMode=TextureWrapMode.Repeat,filterMode=FilterMode.Trilinear,anisoLevel=4};
-                    var pixels=new Color32[64*64];
-                    var random=new System.Random(seed);
-                    for(int i=0;i<pixels.Length;i++)
+                    var maps=CitySurfaceTextures.Get(finish.Value);
+                    if(mat.HasProperty("_BaseMap")){mat.SetTexture("_BaseMap",maps.Albedo);mat.SetTextureScale("_BaseMap",Vector2.one*tiling);}
+                    if(mat.HasProperty("_MainTex")){mat.SetTexture("_MainTex",maps.Albedo);mat.SetTextureScale("_MainTex",Vector2.one*tiling);}
+                    if(mat.HasProperty("_BumpMap"))
                     {
-                        byte p=(byte)random.Next(207,256);
-                        pixels[i]=new Color32(p,p,p,255);
+                        mat.SetTexture("_BumpMap",maps.Normal);
+                        mat.SetTextureScale("_BumpMap",Vector2.one*tiling);
+                        if(mat.HasProperty("_BumpScale")) mat.SetFloat("_BumpScale",normalStrength);
+                        mat.EnableKeyword("_NORMALMAP");
                     }
-                    noise.SetPixels32(pixels);noise.Apply(true,true);
-                    if(mat.HasProperty("_BaseMap")){mat.SetTexture("_BaseMap",noise);mat.SetTextureScale("_BaseMap",Vector2.one*tiling);}
-                    if(mat.HasProperty("_MainTex")){mat.SetTexture("_MainTex",noise);mat.SetTextureScale("_MainTex",Vector2.one*tiling);}
                 }
                 return mat;
             }

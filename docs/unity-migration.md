@@ -27,3 +27,6 @@ The current engineering environment does not have a Unity Editor installation or
 ## Native pilot source implementation
 
 The separate `unity/` directory now contains a Unity 6 project, deterministic local scene importer, runtime world mesh generator, learner vehicle and training components, and editor build menus. The pilot packages the entire 3.1 km route instead of truncating at 800 m. For first launch, regeneration and acceptance gates see `unity/README.md`. This remains pre-compile/pre-playtest source: the Unity Editor is unavailable in the current environment. The initial renderer is built-in (URP-compatible material selection), not an already configured URP pipeline. No native binary or production deployment is claimed.
+
+## URP graphics milestone
+The native branch now pins URP 17.0.4 and includes editor-generated High and Balanced URP assets, integrated daylight post-processing, PBR procedural surfaces, optional local reflections and cockpit mirrors. This is the configured source upgrade; actual asset generation, C# compilation, visual performance, and mirror calibration require Unity Editor. See the updated unity/README.md.

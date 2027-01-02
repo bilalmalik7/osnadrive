@@ -7,6 +7,7 @@ namespace OsnaDrive
     internal static class ActorVisuals
     {
         static readonly Dictionary<Color, Material> materials = new Dictionary<Color,Material>();
+        static readonly Dictionary<Color, Material> lamps = new Dictionary<Color,Material>();
         internal static Material Paint(Color colour)
         {
             if (materials.TryGetValue(colour,out var existing) && existing != null) return existing;
@@ -17,6 +18,19 @@ namespace OsnaDrive
             if (m.HasProperty("_Smoothness")) m.SetFloat("_Smoothness",.32f);
             if (m.HasProperty("_Glossiness")) m.SetFloat("_Glossiness",.32f);
             materials[colour] = m; return m;
+        }
+        internal static Material Lamp(Color colour)
+        {
+            if(lamps.TryGetValue(colour,out var existing) && existing!=null)return existing;
+            var material=new Material(Paint(colour)) { name = "Signal lens - emissive" };
+            if(material.HasProperty("_EmissionColor"))
+            {
+                material.EnableKeyword("_EMISSION");
+                material.SetColor("_EmissionColor",colour*1.6f);
+            }
+            if(material.HasProperty("_Smoothness"))material.SetFloat("_Smoothness",.55f);
+            lamps[colour]=material;
+            return material;
         }
         internal static GameObject Shape(Transform p, string name, PrimitiveType type, Vector3 pos, Vector3 size, Color colour, Quaternion? rotation = null)
         {
@@ -89,7 +103,7 @@ namespace OsnaDrive
                 bool on = i==0 && (phase==SignalPhase.Red || phase==SignalPhase.RedAmber) ||
                           i==1 && (phase==SignalPhase.Amber || phase==SignalPhase.RedAmber) ||
                           i==2 && phase==SignalPhase.Green;
-                lights[i].sharedMaterial = ActorVisuals.Paint(on?colours[i]:dark);
+                lights[i].sharedMaterial = on ? ActorVisuals.Lamp(colours[i]) : ActorVisuals.Paint(dark);
             }
         }
     }

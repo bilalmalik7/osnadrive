@@ -12,6 +12,7 @@ namespace OsnaDrive.Editor
         [MenuItem("OsnaDrive/Open Pilot Scene")]
         public static void OpenPilotScene()
         {
+            PilotGraphicsSetup.EnsureConfigured();
             EnsureScene();
             if (EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
                 EditorSceneManager.OpenScene(ScenePath);
@@ -37,22 +38,6 @@ namespace OsnaDrive.Editor
             Debug.Log($"Validated map schema {data.schema}: {data.routeId}, {data.lengthMetres:F0} m; {data.roads.Length} roads; {data.buildings.Length} buildings; {data.hazards.Length} hazards.");
         }
 
-        // Runtime-generated materials need references in player builds to avoid shader stripping.
-        static void IncludeShaders()
-        {
-            const string dir = "Assets/Resources/OsnaDrive/RuntimeShaders";
-            if (!AssetDatabase.IsValidFolder(dir)) AssetDatabase.CreateFolder("Assets/Resources/OsnaDrive", "RuntimeShaders");
-            foreach (string shaderName in new[] {"Standard", "Unlit/Color", "Skybox/Procedural", "Legacy Shaders/Diffuse"})
-            {
-                Shader shader = Shader.Find(shaderName);
-                if (shader == null) continue;
-                string path = dir + "/" + shaderName.Replace('/', '-') + ".mat";
-                if (AssetDatabase.LoadAssetAtPath<Material>(path) == null)
-                    AssetDatabase.CreateAsset(new Material(shader), path);
-            }
-            AssetDatabase.SaveAssets();
-        }
-
         [MenuItem("OsnaDrive/Build/macOS")]
         public static void BuildMacOS() => Build(BuildTarget.StandaloneOSX, "Builds/macOS/OsnaDrive.app");
         [MenuItem("OsnaDrive/Build/Windows")]
@@ -63,7 +48,8 @@ namespace OsnaDrive.Editor
         {
             EnsureScene();
             ValidateMap();
-            IncludeShaders();
+            PilotGraphicsSetup.EnsureConfigured();
+            PilotGraphicsSetup.Validate();
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             var result = BuildPipeline.BuildPlayer(new BuildPlayerOptions
             {

@@ -105,6 +105,7 @@ namespace OsnaDrive
             if (Input.GetKeyDown(KeyCode.Q)) ToggleIndicator(-1);
             if (Input.GetKeyDown(KeyCode.E)) ToggleIndicator(1);
             if (Input.GetKeyDown(KeyCode.C) && driveCamera != null) driveCamera.ToggleView();
+            if (Input.GetKeyDown(KeyCode.M)) appearance?.ToggleMirrorFeeds();
             if (driveCamera != null) driveCamera.SetGlance((Input.GetKey(KeyCode.X) ? 1 : 0) - (Input.GetKey(KeyCode.Z) ? 1 : 0));
             if (Indicator != 0)
             {
@@ -181,6 +182,7 @@ namespace OsnaDrive
         {
             UpdateWheelModels();
             appearance?.SetLights(BrakePressed, Indicator, Mathf.Repeat(Time.time * 1.5f, 1f) < 0.5f, Gear < 0);
+            appearance?.SetDashboard(SpeedKmh,steerAngle);
         }
 
         void UpdateWheelModels()
@@ -208,6 +210,7 @@ namespace OsnaDrive
             driveCamera?.Snap();
             UpdateWheelModels();
         }
+        void OnDestroy() { appearance?.Dispose(); }
         void OnCollisionEnter(Collision collision)
         {
             float severity = collision.relativeVelocity.magnitude;

@@ -273,7 +273,7 @@ namespace OsnaDrive
             GUI.Label(new Rect(fx+11,h-151,fwidth-22,36),feedbackTimer>0?feedback:offset>route.WidthAt(station)*.5f+2.25f?"Off route — find a safe place to rejoin.":"Observe traffic, adjust speed and signal before turning.",body);
             GUI.Label(new Rect(fx+11,h-116,fwidth-22,20),string.IsNullOrEmpty(stopFeedback)?"Coaching only — not an official exam result":stopFeedback,muted);
             Fill(new Rect(16,h-86,w-32,32),panel);
-            GUI.Label(new Rect(25,h-85,w-50,28),"W/S Accelerate/Reverse   A/D Steer   Space Brake   Q/E Indicators   C Camera   Z/X Glance   P Pause   R Restart",small);
+            GUI.Label(new Rect(25,h-85,w-50,28),"W/S Accelerate/Reverse   A/D Steer   Space Brake   Q/E Indicators   C Camera   M Mirrors   Z/X Glance   P Pause   R Restart",small);
             Fill(new Rect(16,h-45,w-32,31),panel);
             GUI.Label(new Rect(25,h-44,w-50,28),"© OpenStreetMap contributors (ODbL) · LGLN Niedersachsen LoD2 (CC BY 4.0, modified) · Flat pilot deck; traffic and phases simulated.",footer);
             if(paused || completed)

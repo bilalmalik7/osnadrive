@@ -28,6 +28,7 @@ namespace OsnaDrive
             }
             cam.transform.SetParent(null,true);
             cam.nearClipPlane=.065f; cam.farClipPlane=1600f;cam.fieldOfView=61f;
+            cam.allowHDR=true;cam.allowMSAA=true;
             if(cam.GetComponent<AudioListener>()==null && Object.FindFirstObjectByType<AudioListener>()==null)
                 cam.gameObject.AddComponent<AudioListener>();
             var follow=cam.gameObject.AddComponent<DriveCamera>();
