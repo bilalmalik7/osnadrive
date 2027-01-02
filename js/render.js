@@ -2,6 +2,7 @@
 import { box, local, move, hav, lerpAng, D2R, clamp } from './geo.js';
 import { SIGNS, speedSign, TITLES } from './content.js';
 import { Scene3D } from './three3d.js';
+import { sceneTargetVisible } from './scene-visibility.js';
 import { roadSurface, laneCenter, laneMarkingOffsets, cycleLaneLayout } from './road.js';
 
 const STYLE = 'https://tiles.openfreemap.org/styles/liberty';
@@ -332,6 +333,9 @@ export class Renderer {
     try{
       if(actor?.lane)p=world.pose(actor)?.p;
       else if(actor?.kind)p=world.agentPose(actor)?.p;
+      else if(actor?.stopDist!==undefined&&['signal','pedsignal','redsignal','signalbike'].includes(key)){
+        const at=world.m.line.at(actor.stopDist);p=local(at.p,at.brg,1.5,(world.m.segAt(actor.stopDist).width||6)/2+1.2);
+      }
       else if(actor?.p)p=actor.p;
       else if(actor?.stopDist!==undefined)p=world.m.line.at(actor.stopDist).p;
       // Speed-limit zone questions can refer to the current road instead of an actor.
@@ -339,7 +343,9 @@ export class Renderer {
       if(!p||p.some(x=>!Number.isFinite(x)))return false;
       const screen=this.map.project([p[1],p[0]]),canvas=this.map.getCanvas();
       const w=canvas.clientWidth,h=canvas.clientHeight;
-      if(w>900?(screen.x<50||screen.x>w-420||screen.y<80||screen.y>h-150):(screen.x<30||screen.x>w-30||screen.y<60||screen.y>h*.55))return false;
+      const bounds=canvas.getBoundingClientRect();
+      const obstruction=['nav','journey','dash','controls','driverControls','street','examScenario'].map(id=>document.getElementById(id)).filter(el=>el&&!el.classList.contains('hidden')&&el.getClientRects().length).map(el=>{const r=el.getBoundingClientRect();return {left:r.left-bounds.left,right:r.right-bounds.left,top:r.top-bounds.top,bottom:r.bottom-bounds.top};});
+      if(!sceneTargetVisible(screen,w,h,obstruction))return false;
       const label=actor?.kind==='bike'?'Cyclist':actor?.kind==='ped'?'Pedestrian':actor?.kind==='car'||actor?.lane?'Car':key==='signal'||key==='pedsignal'||key==='redsignal'?'Traffic signal':key==='zebra'?'Crossing':'Observe here';
       this.clearQuizActor();
       const el=document.createElement('div');el.className='quiz-actor';

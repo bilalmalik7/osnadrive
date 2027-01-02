@@ -353,6 +353,7 @@ function checkSceneQuiz(w){
 function askQuiz(key, th, actor) {
   const q = key==='right'&&actor?.sharesMotorLane?{...QUIZ.right,q:'You plan to turn right. The cyclist ahead is continuing straight.',a:['Keep a safe distance and let the cyclist continue','Overtake and turn immediately in front of the cyclist','Honk to make the cyclist stop']}:QUIZ[key];
   resetInput(false); S.paused = true;
+  $('thought').classList.add('hidden'); // don't show a stale coach instruction during a paused quiz
   $('btnPlay').textContent='▶ Continue';
   $('modal').classList.add('quiz-scene');
   const order = q.a.map((t, i) => ({ t, ok: i === 0 })).sort(() => Math.random() - 0.5);
