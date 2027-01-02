@@ -23,7 +23,7 @@ export const DEFAULT_VEHICLE = Object.freeze({
   mass: 1450, wheelbase: 2.65, rearAxleToCenter: 1.3,
   maxSteer: 34 * DEG, steerRate: 75 * DEG,
   maxDriveForce: 4300, maxPower: 85000, powerTransitionSpeed: 3,
-  maxBrakeDecel: 8, maxForwardSpeed: 45, maxReverseSpeed: 5,
+  maxBrakeDecel: 8, maxForwardSpeed: 45, maxReverseSpeed: 5, directionShiftSpeed:.75,
   airDensity: 1.225, dragArea: .68, rollingResistance: .012,
   grip: .8, substep: 1 / 120
 });
@@ -39,6 +39,7 @@ export function vehicleConfig(overrides = {}) {
     if (c[k] <= 0) throw new RangeError(`${k} must be positive`);
   }
   between(c.maxSteer,.01,Math.PI / 2 - .01,'maxSteer');
+  between(c.directionShiftSpeed,0,2,'directionShiftSpeed');
   between(c.rearAxleToCenter,0,c.wheelbase,'rearAxleToCenter');
   between(c.grip,.05,1.5,'grip');
   between(c.rollingResistance,0,.2,'rollingResistance');
@@ -55,7 +56,7 @@ export function createVehicleState(pose = {}) {
   const speed = finite(pose.speed ?? 0,'speed');
   const steering = finite(pose.steering ?? 0,'steering');
   return {x,y,heading,speed,steering, acceleration:0, lateralAcceleration:0,
-    yawRate:0, curvature:0, tireAcceleration:0, tireBudget:0, gripLimited:false, tractionUtilization:0, distance:0};
+    yawRate:0, curvature:0, tireAcceleration:0, tireBudget:0, gripLimited:false,directionBlocked:false, tractionUtilization:0, distance:0};
 }
 
 function normalizeControls(controls = {}) {
@@ -68,19 +69,37 @@ function normalizeControls(controls = {}) {
 function normalizeEnvironment(environment, c) {
   const grade = between(environment.grade ?? 0,-.5,.5,'grade'); // rise/run along vehicle heading
   const grip = between(environment.grip ?? c.grip,.05,1.5,'grip'); // configurable surface estimate
+  // Optional signed path curvature (1/metre) for constrained route driving.
+  // Omit it for straight travel. A path is not a measured road surface.
+  const curvature = finite(environment.curvature ?? 0,'curvature');
   const a = Math.atan(grade);
-  return {gravity:-G*Math.sin(a), normal:G*Math.cos(a), grip,
+  return {gravity:-G*Math.sin(a), normal:G*Math.cos(a), grip,curvature,
     tireBudget:grip*G*Math.cos(a)};
 }
 function dtCheck(dt) { return between(dt,0,2,'dt'); }
 function normalizedStepConfig(config) { return config === DEFAULT_VEHICLE ? config : vehicleConfig(config); }
 
+// Approximate combined-slip allocation for a training car. First constrain
+// each axis independently, then share the tyre budget on its friction circle.
+// This retains useful braking *and* cornering under saturation instead of
+// permitting either arbitrarily large demand to consume the entire budget.
+function allocateGrip(longitudinal,lateral,budget) {
+  let x=clamp(longitudinal,-budget,budget), y=clamp(lateral,-budget,budget);
+  const magnitude=Math.hypot(x,y);
+  if(magnitude>budget){const scale=budget/magnitude;x*=scale;y*=scale;}
+  return {x,y,limited:Math.abs(x-longitudinal)>EPS||Math.abs(y-lateral)>EPS};
+}
+
 // Longitudinal force balance; brake has priority if both pedals are pressed.
 // The budget is tyre-road acceleration, excluding gravity, air/rolling drag.
-function longitudinalSubstep(speed, u, dt, e, c) {
+function longitudinalSubstep(speed, u, dt, e, c, curvature=e.curvature) {
   const dir = Math.sign(speed);
+  // Simplified automatic selector interlock: a requested opposite drive gear
+  // above parking speed provides no motor force. Brake before changing travel
+  // direction; selecting reverse at speed is not an emergency brake.
+  const directionBlocked=!!u.gear&&dir===-u.gear&&Math.abs(speed)>c.directionShiftSpeed;
   // Power falls off with speed; no infinite low-speed force because motor force is capped.
-  const motor = u.brake > 0 ? 0 : u.gear * u.throttle *
+  const motor = u.brake > 0 || directionBlocked ? 0 : u.gear * u.throttle *
     Math.min(c.maxDriveForce,c.maxPower / Math.max(c.powerTransitionSpeed,Math.abs(speed))) / c.mass;
   let tire = motor;
   let requested = motor;
@@ -90,7 +109,9 @@ function longitudinalSubstep(speed, u, dt, e, c) {
     requested = dir ? -dir*braking : clamp(-e.gravity,-braking,braking);
     tire = requested;
   }
-  tire = clamp(tire,-e.tireBudget,e.tireBudget);
+  const lateralDemand=curvature===0?0:curvature*speed*speed;
+  const allocation=allocateGrip(tire,lateralDemand,e.tireBudget);
+  tire=allocation.x;
   const drag = .5*c.airDensity*c.dragArea*speed*Math.abs(speed)/c.mass;
   const beforeRolling = tire + e.gravity - drag;
   const rr = c.rollingResistance*e.normal;
@@ -116,8 +137,15 @@ function longitudinalSubstep(speed, u, dt, e, c) {
     distance = (speed + next)*dt/2;
   }
   if (Math.abs(next)<EPS) next=0;
+  // Evaluate the final substep speed too: if acceleration raised the demand,
+  // report that deficit rather than claiming the constrained path is safe.
+  const maxLateral=Math.sqrt(Math.max(0,e.tireBudget*e.tireBudget-tire*tire));
+  const finalDemand=curvature===0?0:curvature*Math.max(speed*speed,next*next);
+  const lateralAcceleration=clamp(finalDemand,-maxLateral,maxLateral);
+  const lateralLimited=Math.abs(finalDemand-lateralAcceleration)>EPS;
   return {speed:next, acceleration:dt ? (next-speed)/dt : 0, distance,
-    tireAcceleration:tire, gripLimited:Math.abs(requested)>e.tireBudget+EPS};
+    tireAcceleration:tire, lateralAcceleration,lateralDemand:finalDemand,lateralLimited,directionBlocked,
+    gripLimited:allocation.limited||lateralLimited||Math.abs(requested-tire)>EPS};
 }
 
 // Drop-in longitudinal model for the existing route-assisted driver. The
@@ -126,19 +154,27 @@ function longitudinalSubstep(speed, u, dt, e, c) {
 export function stepLongitudinal(speed, controls, dt, environment = {}, config = DEFAULT_VEHICLE) {
   finite(speed,'speed'); dtCheck(dt);
   const c=normalizedStepConfig(config), u=normalizeControls(controls), e=normalizeEnvironment(environment,c);
-  let v=speed, distance=0, tireAcceleration=0, gripLimited=false;
+  let v=speed, distance=0, tireAcceleration=0,lateralAcceleration=0,lateralDemand=0,
+    gripLimited=false,lateralLimited=false,directionBlocked=false,tractionUtilization=0;
+  if(!dt)return {speed:v,acceleration:0,distance,tireAcceleration,lateralAcceleration,lateralDemand,
+    tireBudget:e.tireBudget,gripLimited,lateralLimited,directionBlocked,tractionUtilization};
   // Fixed maximum substep avoids frame-rate sensitive force updates.
   const n=Math.max(1,Math.ceil(dt/c.substep)), h=dt/n;
   for(let i=0;i<n;i++){
     const q=longitudinalSubstep(v,u,h,e,c);
-    v=q.speed;distance+=q.distance;tireAcceleration=q.tireAcceleration;gripLimited ||= q.gripLimited;
+    v=q.speed;distance+=q.distance;tireAcceleration=q.tireAcceleration;
+    lateralAcceleration=q.lateralAcceleration;lateralDemand=q.lateralDemand;
+    gripLimited ||= q.gripLimited;lateralLimited ||= q.lateralLimited;
+    directionBlocked ||= q.directionBlocked;
+    tractionUtilization=Math.max(tractionUtilization,Math.hypot(q.tireAcceleration,q.lateralAcceleration)/e.tireBudget);
   }
-  return {speed:v,acceleration:dt?(v-speed)/dt:0,distance,tireAcceleration,gripLimited};
+  return {speed:v,acceleration:(v-speed)/dt,distance,tireAcceleration,lateralAcceleration,lateralDemand,
+    tireBudget:e.tireBudget,gripLimited,lateralLimited,directionBlocked,tractionUtilization:clamp(tractionUtilization,0,1)};
 }
 
 // Free-roam bicycle integration with bounded steering-rack rate and a
-// friction-circle approximation. Longitudinal demand has priority; lateral
-// curvature is reduced as braking/acceleration uses the finite grip budget.
+// friction-circle approximation. Longitudinal and lateral demands share the
+// finite grip budget; saturation reduces actual available steering curvature.
 export function stepVehicle(state, controls, dt, environment = {}, config = DEFAULT_VEHICLE) {
   dtCheck(dt);
   const c=normalizedStepConfig(config), u=normalizeControls(controls), e=normalizeEnvironment(environment,c);
@@ -146,20 +182,21 @@ export function stepVehicle(state, controls, dt, environment = {}, config = DEFA
   s.steering=clamp(s.steering,-c.maxSteer,c.maxSteer);
   if (!dt) return { ...s, distance:0 };
   const initialSpeed=s.speed;
-  let gripLimited=false, peakUtilization=0, distance=0, lateral=0, k=0, rate=0, tireAcceleration=0;
+  let gripLimited=false,directionBlocked=false, peakUtilization=0, distance=0, lateral=0, k=0, rate=0, tireAcceleration=0;
   const n=Math.max(1,Math.ceil(dt/c.substep)), h=dt/n;
   for(let i=0;i<n;i++){
     const previousSteer=s.steering;
     const target=u.steer*c.maxSteer;
     s.steering += clamp(target-s.steering,-c.steerRate*h,c.steerRate*h);
-    const q=longitudinalSubstep(s.speed,u,h,e,c);
+    const rawK=Math.tan((previousSteer+s.steering)/2)/c.wheelbase;
+    const q=longitudinalSubstep(s.speed,u,h,e,c,rawK);
     const vAvg=q.distance/h;
     const v2=(s.speed*s.speed+q.speed*q.speed)/2; // constrain lateral acceleration throughout the step
-    const rawK=Math.tan((previousSteer+s.steering)/2)/c.wheelbase;
     const latAvailable=Math.sqrt(Math.max(0,e.tireBudget*e.tireBudget-q.tireAcceleration*q.tireAcceleration));
     k=v2>EPS ? clamp(rawK,-latAvailable/v2,latAvailable/v2) : rawK;
     lateral=v2*k;tireAcceleration=q.tireAcceleration;
     gripLimited ||= q.gripLimited || Math.abs(k-rawK)>EPS;
+    directionBlocked ||= q.directionBlocked;
     peakUtilization=Math.max(peakUtilization,Math.hypot(q.tireAcceleration,lateral)/e.tireBudget);
     const delta=k*q.distance;
     // Analytic constant-curvature arc per substep (stable near zero curvature).
@@ -174,7 +211,7 @@ export function stepVehicle(state, controls, dt, environment = {}, config = DEFA
     s.speed=q.speed;rate=vAvg*k;distance+=Math.abs(q.distance);
   }
   return {...s,acceleration:(s.speed-initialSpeed)/dt, lateralAcceleration:lateral,
-    yawRate:rate,curvature:k,tireAcceleration,tireBudget:e.tireBudget,gripLimited,tractionUtilization:clamp(peakUtilization,0,1),distance};
+    yawRate:rate,curvature:k,tireAcceleration,tireBudget:e.tireBudget,gripLimited,directionBlocked,tractionUtilization:clamp(peakUtilization,0,1),distance};
 }
 
 // Conversion for the geographic renderer (heading in degrees clockwise from north,

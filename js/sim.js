@@ -2,7 +2,7 @@
 // cross traffic, pedestrians, cyclists, traffic lights and level crossings.
 import { local, move, clamp, Line, angDiff, hav } from './geo.js';
 import { laneCenter, routePose, hasRightCycleLane, cycleLaneLayout, routeLaneLayout } from './road.js';
-import { PracticeScore, driverStep, inputState } from './practice.js';
+import { PracticeScore, driverStep, inputState, trainingScene, routeCurvature } from './practice.js';
 
 const COLORS = ['#e8e8e8', '#222831', '#b71c1c', '#9e9e9e', '#0d47a1', '#2e7d32', '#f5f5f5', '#4e342e', '#37474f', '#c62828', '#fbc02d', '#546e7a'];
 const SHIRTS = ['#e53935', '#1e88e5', '#43a047', '#fdd835', '#8e24aa', '#fb8c00', '#00897b', '#3949ab'];
@@ -24,7 +24,7 @@ export class World {
     this.done = false;
     this.manual = !!opts.manual;
     this.input = opts.input || inputState();
-    this.practice = this.manual ? new PracticeScore(e => this.emit('practice',e)) : null;
+    this.practice = this.manual ? new PracticeScore(e => this.emit('practice',e),{observations:!!opts.observations}) : null;
     this.holdUntil = this.manual ? 0 : 3.5;
     this.lastLim = null;
     this.lastWait = null;
@@ -42,6 +42,7 @@ export class World {
     }
   }
 
+  observe(action){return this.practice?.observe(this,action)??false;}
   on(fn) { this.listeners.push(fn); }
   emit(type, data) { for (const fn of this.listeners) fn(type, data); }
 
@@ -404,6 +405,7 @@ export class World {
     fwd.forEach((v, i) => ctl.set(v, this.ctrlFwd(v, fwd[i + 1])));
     onc.forEach((v, i) => ctl.set(v, this.ctrlOnc(v, onc[i + 1])));
 
+    const scene=this.manual&&this.opts.observations?trainingScene(this):null;
     let manualPrev = e.d, steering = {lane:false,edge:false};
     // Leaders advance first; trailing cars can then respect the leaders' new
     // bumper positions. The controller's smooth braking remains the primary
@@ -421,12 +423,12 @@ export class World {
           const priorSpeed=v.v;
           // Even a small positive target must be reachable near a stop or
           // destination: a deadband of 0.4 m/s could stall creep forever.
-          steering=driverStep(v,{...this.input,throttle:c.tv>v.v,brake:false},dt,m.segAt(v.d),routeLaneLayout(m,v.d));
+          steering=driverStep(v,{...this.input,throttle:c.tv>v.v,brake:false},dt,m.segAt(v.d),routeLaneLayout(m,v.d),routeCurvature(m,v.d));
           v.v=Math.min(v.v,Math.max(0,c.tv));
           if(c.stopAt<Infinity&&v.d+v.v*dt>c.stopAt&&v.d<=c.stopAt){v.d=c.stopAt;v.v=0;}
           v.a=(v.v-priorSpeed)/dt;
           v.brake=v.a<-.6||v.v<.05;
-        }else steering=driverStep(v,this.input,dt,m.segAt(v.d),routeLaneLayout(m,v.d));
+        }else steering=driverStep(v,this.input,dt,m.segAt(v.d),routeLaneLayout(m,v.d),routeCurvature(m,v.d));
         const leader=leaders.get(v);
         const maxD=Math.min(leader?leader.d-leader.len/2-v.len/2-1.6:Infinity,bikeStop);
         let next=v.d+v.v*dt;
@@ -493,7 +495,7 @@ export class World {
       ? v.d < v.despawnAt && v.d < m.total - 3 && v.d > e.d - 220
       : v.d > 2 && v.d > e.d - 90 && !m.oneway(v.d)&&m.segAt(v.d).lanes!==1));
 
-    if(this.manual)this.practice.monitor(this,manualPrev,dt,steering);
+    if(this.manual)this.practice.monitor(this,manualPrev,dt,steering,scene);
     this.egoLogic();
   }
 

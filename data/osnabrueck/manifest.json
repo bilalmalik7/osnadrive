@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "city": "osnabrueck",
-  "version": "2027-01-02-pilot",
+  "version": "2027-01-02-city-corridors-r3",
   "routes": [
     {
       "id": "neumarkt-westerberg",
@@ -28,6 +28,126 @@
       ],
       "lod2": "buildings/neumarkt-westerberg.json.gz",
       "encoding": "gzip"
+    },
+    {
+      "id": "hbf-dom",
+      "from": [
+        52.2728,
+        8.0618
+      ],
+      "to": [
+        52.2776,
+        8.044
+      ],
+      "encoding": "gzip"
+    },
+    {
+      "id": "dom-hbf",
+      "from": [
+        52.2776,
+        8.044
+      ],
+      "to": [
+        52.2728,
+        8.0618
+      ],
+      "encoding": "gzip"
+    },
+    {
+      "id": "altstadt-wueste",
+      "from": [
+        52.279,
+        8.042
+      ],
+      "to": [
+        52.262,
+        8.03
+      ],
+      "encoding": "gzip"
+    },
+    {
+      "id": "wueste-altstadt",
+      "from": [
+        52.262,
+        8.03
+      ],
+      "to": [
+        52.279,
+        8.042
+      ],
+      "encoding": "gzip"
+    },
+    {
+      "id": "rosenplatz-schinkel",
+      "from": [
+        52.266,
+        8.0545
+      ],
+      "to": [
+        52.28,
+        8.08
+      ],
+      "encoding": "gzip"
+    },
+    {
+      "id": "schinkel-rosenplatz",
+      "from": [
+        52.28,
+        8.08
+      ],
+      "to": [
+        52.266,
+        8.0545
+      ],
+      "encoding": "gzip"
+    },
+    {
+      "id": "hbf-nahne",
+      "from": [
+        52.2728,
+        8.0618
+      ],
+      "to": [
+        52.248,
+        8.062
+      ],
+      "encoding": "gzip"
+    },
+    {
+      "id": "nahne-hbf",
+      "from": [
+        52.248,
+        8.062
+      ],
+      "to": [
+        52.2728,
+        8.0618
+      ],
+      "encoding": "gzip"
+    },
+    {
+      "id": "eversburg-hafen",
+      "from": [
+        52.293,
+        7.998
+      ],
+      "to": [
+        52.297,
+        8.04
+      ],
+      "encoding": "gzip"
+    },
+    {
+      "id": "hafen-eversburg",
+      "from": [
+        52.297,
+        8.04
+      ],
+      "to": [
+        52.293,
+        7.998
+      ],
+      "encoding": "gzip"
     }
   ],
   "verification": "structural-only; road and traffic accuracy require field validation",
@@ -49,7 +169,53 @@
       "licenceUrl": "https://www.openstreetmap.org/copyright",
       "retrieved": "2027-01-02",
       "inputSha256": "bdbb44bf97d339fed035aff58f87e55930a4b540a8e7319772db1b7f812c09fc"
+    },
+    {
+      "name": "OpenStreetMap API 0.6, merged central Osnabrück extracts",
+      "url": "https://api.openstreetmap.org/api/0.6/map?bbox=8.017,52.269,8.0345,52.289",
+      "licence": "ODbL 1.0",
+      "attribution": "© OpenStreetMap contributors",
+      "licenceUrl": "https://www.openstreetmap.org/copyright",
+      "retrieved": "2027-01-02",
+      "inputSha256": "3ad4605ef99901016904765ea7ce064af890d4fb08c108c76d69abf8d88cadf0"
+    },
+    {
+      "name": "OpenStreetMap API 0.6, merged central Osnabrück extracts",
+      "url": "https://api.openstreetmap.org/api/0.6/map?bbox=8.0345,52.269,8.052,52.289",
+      "licence": "ODbL 1.0",
+      "attribution": "© OpenStreetMap contributors",
+      "licenceUrl": "https://www.openstreetmap.org/copyright",
+      "retrieved": "2027-01-02",
+      "inputSha256": "3ad4605ef99901016904765ea7ce064af890d4fb08c108c76d69abf8d88cadf0"
+    },
+    {
+      "name": "OpenStreetMap API 0.6, merged central Osnabrück extracts",
+      "url": "https://api.openstreetmap.org/api/0.6/map?bbox=8.052,52.268,8.068,52.283",
+      "licence": "ODbL 1.0",
+      "attribution": "© OpenStreetMap contributors",
+      "licenceUrl": "https://www.openstreetmap.org/copyright",
+      "retrieved": "2027-01-02",
+      "inputSha256": "3ad4605ef99901016904765ea7ce064af890d4fb08c108c76d69abf8d88cadf0"
+    },
+    {
+      "name": "OpenStreetMap API 0.6, merged central Osnabrück extracts",
+      "url": "https://api.openstreetmap.org/api/0.6/map?bbox=8.019,52.258,8.047,52.269",
+      "licence": "ODbL 1.0",
+      "attribution": "© OpenStreetMap contributors",
+      "licenceUrl": "https://www.openstreetmap.org/copyright",
+      "retrieved": "2027-01-02",
+      "inputSha256": "3ad4605ef99901016904765ea7ce064af890d4fb08c108c76d69abf8d88cadf0"
+    },
+    {
+      "name": "BBBike Osnabrueck region OSM XML snapshot (2026-12-27)",
+      "url": "https://download.bbbike.org/osm/bbbike/Osnabrueck/Osnabrueck.osm.gz",
+      "licence": "ODbL 1.0",
+      "attribution": "© OpenStreetMap contributors",
+      "licenceUrl": "https://www.openstreetmap.org/copyright",
+      "retrieved": "2027-01-02",
+      "inputSha256": "9c3a0863027850f41717e79eb279fc6e6f6135f6cbbd8f4b28bf3a0e74c1f2b0"
     }
   ],
-  "unsupportedRestrictionCount": 2
+  "unsupportedRestrictionCount": 9,
+  "coverageNote": "Snapshot counts vary by route; unsupportedRestrictionCount is the maximum among input extracts, not a citywide count."
 }

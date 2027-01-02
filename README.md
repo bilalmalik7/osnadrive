@@ -7,7 +7,7 @@ Double-click `Start OsnaDrive.bat` (needs Python and an internet connection), or
 It opens http://127.0.0.1:8765.
 
 ## What it does
-- Route planning between verified German places (explicit address + city search, or map click), with six Osnabrück practice routes. Routes are limited to 12 km for the beta.
+- Route planning between verified German places (explicit address + city search, or map click), with twelve self-hosted Osnabrück route directions across six corridors. Routes are limited to 12 km for the beta.
 - Reads real OpenStreetMap data along the route: traffic lights, STOP / give-way signs, zebra crossings,
   level crossings, roundabouts, bus stops, speed cameras and speed limits (incl. Tempo-30 zones, play streets).
 - Works out right-before-left junctions (unsigned junctions of equal minor roads with a road on the right)
@@ -26,7 +26,7 @@ It opens http://127.0.0.1:8765.
 Choose **Drive yourself** or **Guided lesson** in the planner, plan a route, then press Drive.
 - **W / Up arrow:** accelerate; **S / Down arrow:** brake.
 - **A / D or Left / Right:** adjust position within the route corridor. Curves and junction turns are route-assisted, not free-roaming.
-- **Q / E:** toggle left/right indicator. **Space:** pause/resume.
+- **Q / E:** toggle left/right indicator. **1 / 2:** left/right rear observation view; **3 / 4:** left/right shoulder view. **Space:** pause/resume. Observation views approximate looking around; they are not optical mirrors.
 - On-screen pedals, steering and indicator buttons work on touch screens too.
 - Score starts at 100; practice errors deduct points (speeding, red lights, missed stops, yielding, indicators, lane and emergency-assist events). Successful checks are counted separately. Exit during a drive for a summary.
 - Score uses simulated traffic and mapped/estimated road rules, **not an official test result**. Unmapped speed limits are labelled estimated and not penalized as verified limits.
@@ -41,13 +41,13 @@ The detailed practice corridor uses geographic polygons, actual OSM way geometry
 - While driving, press **Space** to pause or continue (when focus is not on another interactive control).
 
 ## Graphics
-- MapLibre GL 5 map (OpenFreeMap vector tiles) with 3D buildings, asphalt roads at true width, sky and fog.
+- MapLibre GL 5 map (OpenFreeMap vector tiles) with 3D buildings, asphalt roads at mapped or estimated metric widths, sky and fog.
 - Three.js custom layer: glTF cars with spinning/steering wheels, brake lights, indicators, glass with a driver inside,
   FAHRSCHULE roof sign, animated pedestrians and cyclists, soft sun shadows, environment reflections, filmic tone mapping.
 - German street furniture in 3D: STOP / give-way / zebra / children-warning (DE:136) / roundabout / Andreaskreuz /
   bus stop / speed-limit / Zone 30 / priority-road signs on poles, traffic lights on poles and mast arms, speed-camera columns.
 - Road markings from OSM: stop lines, give-way lines, zebra stripes, pedestrian crossings at lights, lane and edge lines
-  on main roads, red bike lanes. Parked cars from OSM parking tags, street trees from OSM tree positions.
+  on main roads, and bike lanes with colour only where mapped. Parked cars from OSM parking tags, street trees from OSM tree positions.
 
 The current Osnabrück pilot packs do not contain a qualifying school-adjacent zebra crossing or a mapped
 `DE:136` sign node, so ordinary route practice will not show that mapped child scenario or sign until those
@@ -70,7 +70,7 @@ from school proximity alone.
 - `js/main.js` UI and main loop
 
 ## Automated checks
-Run `node --test tests/practice.test.mjs` (Node 22+). Tests cover metric widths, route continuity, steering, braking, manual/guided simulation and score deductions.
+Run `node --test tests/*.test.mjs` (Node 22+). Tests cover metric widths, route continuity, steering, braking, manual/guided simulation and score deductions.
 
 ## Global launch checklist
 - Replace the public demo OSRM/Overpass/Nominatim services with appropriately provisioned, policy-compliant providers or self-hosted services; add server-side caching and rate limiting.
@@ -89,13 +89,13 @@ real signs and your driving instructor.
 - **Mock driving exam** removes instructor answers, adds explicitly fictional STOP and signal exercises when missing, and applies a simulated 30 km/h rule on unmapped segments. Results require route completion, 85 points, at least two successful checks and no serious violation. This is not a certified German driving exam.
 - Public routing and OSM servers can be unavailable; a successful route is cached locally for one day. The simulator still needs professional map infrastructure, survey-level lane and elevation data, and unrestricted steering/collision physics before a high-fidelity global launch.
 
-Tests: `node --test tests/practice.test.mjs` (16 checks).
+Tests: `node --test tests/*.test.mjs`.
 
 ## Reference-city engineering (review branch)
 The next release prioritizes Osnabrück rather than a global launch claim. See
 `docs/osnabrueck-acceptance.md` and GitHub issue #3 for measurable acceptance gates.
 - SI-unit longitudinal vehicle physics with configurable grip, power, braking,
-  drag and grade. The bicycle steering solver is tested separately; route mode
+  drag and grade, with shared longitudinal/lateral tire grip. Mapped route curvature now informs the manual force model. The bicycle steering solver is tested separately; route mode
   still constrains lateral position. Actual surveyed slope and collision mesh remain open.
 - Visible-scene quiz checks wait for eligible actors and live signal states.
   Right-turn cyclists use a mapped straight-through continuation; a signal
@@ -104,9 +104,15 @@ The next release prioritizes Osnabrück rather than a global launch claim. See
   fabricated or missing contexts. Mapped lane counts and paths are rendered
   when tagged; lane widths and untagged markings remain estimates.
 - Initial city-pack loader, provenance schema, validator and import instructions:
-  `data/osnabrueck/README.md`. The real city registry begins **empty**; this is
-  infrastructure for future licensed datasets, not an already downloaded city.
+  `data/osnabrueck/README.md`. The registry contains 12 directional route bundles
+  across the six corridors; a licensed regional OSM source is available for further city expansion.
 - Fix assisted STOP/arrival deadlocks, directional speed rules and distance-weighted
   map matching. Inferred rules are coach-only; infeasible mock exams are blocked.
 - Run `node --test tests/*.test.mjs`, `node scripts/validate-city-pack.mjs`,
   and review independently on desktop/mobile before promotion.
+
+## City realism preview
+- Local route packages now cover Neumarkt–Westerberg, Hauptbahnhof–Dom, Altstadt–Wüste, Rosenplatz–Schinkel, Hauptbahnhof–Nahne and Eversburg–Hafen in both directions. Each matches actual OSM geometry and completes a seeded normal-traffic assisted replay.
+- Lane arrays are direction-aware; compatible turn slots and mapped dedicated bus/cycle reservations inform the learner lane. Ambiguous arrays do not establish lane-specific rules. Width and paint remain approximate where not mapped.
+- The driver-view camera approximates a passenger-car eye height; observation controls look sideways or rearward, and checks are scored as simulated practice tasks. Visual vehicle footprints align with simulation vehicle dimensions.
+- Geographic coverage is not the same as survey coverage. Only the original two directions currently include official DGM1 terrain and LoD2 building bundles; no road-deck height is applied. Arbitrary custom routes use live public routing and data when available.

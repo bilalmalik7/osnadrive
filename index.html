@@ -79,13 +79,13 @@
   <div class="brand"><span class="brand-lockup"><span class="brand-mark" aria-hidden="true">O<span>↗</span></span><span>OsnaDrive<small>German driving practice · Beta</small></span></span><button id="btnCollapse" class="icon" title="Collapse route planner" aria-label="Collapse route planner" aria-expanded="true" aria-controls="plannerBody">−</button></div>
   <div class="pbody" id="plannerBody">
     <h2>Plan your practice</h2>
-    <p class="intro">Choose a short practice route or search for two places in Germany.</p>
+    <p class="intro">Choose a mapped Osnabrück corridor or plan a custom route.</p>
     <div class="route-fields">
     <div class="field"><span class="dot a"></span><label for="inFrom" class="field-label">Starting point</label><input id="inFrom" placeholder="Address + city" autocomplete="off"><button id="searchFrom" class="search-place" type="button" aria-label="Search starting point">Search</button><div class="sugg" id="sgFrom"></div></div>
     <div class="field"><span class="dot b"></span><label for="inTo" class="field-label">Destination</label><input id="inTo" placeholder="Address + city" autocomplete="off"><button id="searchTo" class="search-place" type="button" aria-label="Search destination">Search</button><div class="sugg" id="sgTo"></div></div>
     </div>
     <div class="hint">Press Search or Enter after typing an address and city. You can also pick points on the map.</div>
-    <div class="label">Practice routes</div>
+    <div class="label route-label">Osnabrück practice routes <span id="routePackStatus" class="route-pack-status"></span></div>
     <div class="chips" id="presets"></div>
     <button id="btnPlan" class="btn primary wide">Plan route <span aria-hidden="true">→</span></button>
     <div id="summary" aria-live="polite"></div>
@@ -95,7 +95,7 @@
       <button data-v="auto"><strong>Guided lesson</strong><small>Watch the instructor drive</small></button>
       <button data-v="exam"><strong>Mock driving exam</strong><small>Independent drive, pass or practise again</small></button>
     </div>
-    <div class="hint">Manual driving follows the chosen route; steering controls your lane position. German practice rules only. Mock exam uses clearly simulated exercises and is not an official test.</div>
+    <div class="hint">Manual driving follows the chosen route; steering controls lane position. Use 1–4 to practise observation checks. German practice rules only. Mock exam uses clearly simulated exercises and is not an official test.</div>
     <div class="label">Settings</div>
     <div class="row"><span>Traffic</span>
       <div class="seg" id="density" role="group" aria-label="Traffic density"><button data-v="0">Off</button><button data-v="1">Light</button><button data-v="2" class="on">Normal</button><button data-v="3">Busy</button></div></div>
@@ -160,9 +160,16 @@
     <div class="drive-group"><button class="drive-key" data-drive="signalLeft" title="Q: left indicator" aria-label="Left indicator">Q <span>↖</span></button><button class="drive-key" data-drive="left" title="A or left arrow: steer left" aria-label="Steer left">A <span>←</span></button><button class="drive-key" data-drive="right" title="D or right arrow: steer right" aria-label="Steer right">D <span>→</span></button><button class="drive-key" data-drive="signalRight" title="E: right indicator" aria-label="Right indicator">E <span>↗</span></button></div>
     <div class="drive-group"><button class="drive-key brake-key" data-drive="brake" title="S or down arrow: brake">S <span>Brake</span></button><button class="drive-key gas-key" data-drive="throttle" title="W or up arrow: accelerate">W <span>Gas</span></button></div>
   </div>
+  <div class="observation-controls" role="group" aria-label="Observation checks">
+    <button class="observe-key" data-observe="mirrorLeft" title="1: left mirror view" aria-label="Check left mirror">1 <span>Left mirror</span></button>
+    <button class="observe-key" data-observe="mirrorRight" title="2: right mirror view" aria-label="Check right mirror">2 <span>Right mirror</span></button>
+    <button class="observe-key" data-observe="shoulderLeft" title="3: left shoulder view" aria-label="Check left shoulder">3 <span>Left shoulder</span></button>
+    <button class="observe-key" data-observe="shoulderRight" title="4: right shoulder view" aria-label="Check right shoulder">4 <span>Right shoulder</span></button>
+  </div>
   <button id="btnCruise" class="btn assist-toggle" aria-pressed="false">Assisted drive</button>
-  <div class="drive-caption">Hold W / S for pedals · A / D for lane steering · Q / E for indicators</div>
+  <div class="drive-caption">Hold W / S for pedals · A / D for lane steering · Q / E indicators · 1–4 observation views</div>
 </div>
+<div id="observationStatus" class="hidden" role="status"></div>
 <div id="practiceFeedback" class="hidden" role="status"></div>
 <div id="modal" class="hidden"><div class="card" id="modalCard" role="dialog" aria-modal="true" aria-label="Lesson information" tabindex="-1"></div></div>
 <div id="toast" role="alert"></div>

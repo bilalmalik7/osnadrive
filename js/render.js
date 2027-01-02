@@ -1,9 +1,10 @@
 // MapLibre 3D rendering: map style, road widths to scale, route, 3D vehicles, signs, lights, camera.
-import { box, local, move, hav, lerpAng, D2R, clamp } from './geo.js';
+import { box, local, hav, lerpAng, D2R, clamp } from './geo.js';
 import { SIGNS, speedSign, TITLES } from './content.js';
 import { Scene3D } from './three3d.js';
 import { routeOverlayVisible, sceneTargetVisible } from './scene-visibility.js';
-import { roadSurface, laneCenter, laneMarkingOffsets, cycleLaneLayout } from './road.js';
+import { roadSurface, laneCenter, cycleLaneLayout } from './road.js';
+import { cameraGeometry, lanePaintPlan, lanePaintIntervals } from './visual-geometry.js';
 
 const STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 const M_PER_PX0 = lat => 40075016.7 * Math.cos(lat * D2R) / 512; // metres per px at zoom 0
@@ -86,10 +87,10 @@ export class Renderer {
     // Real-coordinate ribbons at driving zoom only; curb and road are separate
     // layers so intersections join without internal outlines.
     map.addLayer({id:'practice-curbs',type:'fill',source:'practice-curbs',minzoom:16.5,
-      paint:{'fill-color':'#b7b6ac','fill-opacity':['interpolate',['linear'],['zoom'],16.5,0,18,1]}});
+      paint:{'fill-color':'#a9a69d','fill-opacity':['interpolate',['linear'],['zoom'],16.5,0,18,1]}});
     map.addLayer({id:'practice-paths',type:'fill',source:'practice-paths',minzoom:16.5,paint:{'fill-color':['match',['get','kind'],'cycle','#a36a59','#c5c6c1'],'fill-opacity':.95}});
     map.addLayer({id:'practice-roads',type:'fill',source:'practice-roads',minzoom:16.5,
-      paint:{'fill-color':'#555b61','fill-opacity':['interpolate',['linear'],['zoom'],16.5,0,18,1]}});
+      paint:{'fill-color':'#53565a','fill-opacity':['interpolate',['linear'],['zoom'],16.5,0,18,1]}});
     map.addSource('route', { type: 'geojson', data: empty });
     map.addSource('lane', { type: 'geojson', data: empty });
     map.addSource('veh', { type: 'geojson', data: empty });
@@ -102,7 +103,7 @@ export class Renderer {
     map.addSource('marks', { type: 'geojson', data: empty });
     map.addSource('marklines', { type: 'geojson', data: empty });
     map.addLayer({ id: 'bike-lane', type: 'line', source: 'marklines', minzoom: 15, filter: ['==', ['get', 'k'], 'bike'],
-      paint: { 'line-color': '#b5503a', 'line-opacity': 0.85, 'line-width': metric(['get', 'w']), 'line-offset': metric(['get', 'off']) } });
+      paint: { 'line-color': ['get','c'], 'line-opacity': 0.9, 'line-width': metric(['get', 'w']), 'line-offset': metric(['get', 'off']) } });
     map.addLayer({ id: 'mark-solid', type: 'line', source: 'marklines', minzoom: 16, filter: ['==', ['get', 'k'], 'solid'],
       paint: { 'line-color': '#f4f4f0', 'line-width': metric(['get', 'w']), 'line-offset': metric(['get', 'off']) } });
     map.addLayer({ id: 'mark-dash', type: 'line', source: 'marklines', minzoom: 16, filter: ['==', ['get', 'k'], 'dash'],
@@ -230,41 +231,28 @@ export class Renderer {
       polys.push({ type: 'Feature', properties: c ? { c } : {}, geometry: { type: 'Polygon', coordinates: [box(at.p, at.brg, x1, x2, y1, y2)] } });
     };
     for (const h of model.hazards) {
-      const w = halfW(h.stopDist), layout=cycleLaneLayout(model.segAt(h.stopDist)), y1 = two(h.stopDist) ? Math.max(layout.motorLeft,(layout.motorLeft+layout.motorRight)/2)+.15 : layout.motorLeft+.2, y2=layout.motorRight-.2;
-      if (h.type === 'signal' || h.type === 'pedsignal' || h.type === 'stop') rect(h.stopDist, -0.5, 0, y1, y2);
+      const w = halfW(h.stopDist), layout=cycleLaneLayout(model.segAt(h.stopDist));
+      const approaching=layout.slots.filter(s=>s.direction==='forward'||s.direction==='both');
+      const y1=approaching.length?approaching[0].left+.15:two(h.stopDist)?layout.motorLeft+.15:layout.motorLeft+.2;
+      const y2=approaching.length?approaching.at(-1).right-.15:layout.motorRight-.2;
+      if (y2>y1&&(h.type === 'signal' || h.type === 'pedsignal' || h.type === 'stop')) rect(h.stopDist, -0.5, 0, y1, y2);
       if (h.type === 'give_way' && !h.inferred) for (let y = y1; y < y2 - 0.3; y += 0.75) rect(h.stopDist, -0.5, 0, y, y + 0.5);
       if (h.type === 'zebra') for (let y = -w + 0.3; y < w - 0.3; y += 1.0) rect(h.dist, -2, 2, y, y + 0.5);
       if (h.type === 'pedsignal' || (h.type === 'signal' && !h.j)) {
         for (const x of [h.stopDist + 2, h.stopDist + 6]) for (let y = -w + 0.2; y < w - 0.2; y += 1.0) rect(x, -0.25, 0.25, y, y + 0.5);
       }
     }
-    // long markings in runs of equal road type
-    const runs = key => {
-      const out = [];
-      let start = 0;
-      for (let i = 1; i <= model.seg.length; i++) {
-        if (i < model.seg.length && key(model.seg[i]) === key(model.seg[start])) continue;
-        const k = key(model.seg[start]);
-        if (k) out.push({ k, coords: model.coords.slice(start, i + 1).map(c => [c[1], c[0]]), s: model.seg[start] });
-        start = i;
+    // Continuous paint spans share a topology, but stop short of mapped junctions.
+    let start=0, plan=model.seg.length?lanePaintPlan(model.seg[0]):[], key=JSON.stringify(plan);
+    for(let i=1;i<=model.seg.length;i++){
+      const next=i<model.seg.length?lanePaintPlan(model.seg[i]):null;
+      const nextKey=JSON.stringify(next);
+      if(nextKey===key)continue;
+      for(const [a,b] of lanePaintIntervals(model,model.line.cum[start],model.line.cum[i])){
+        const coords=line.slice(a,b).map(c=>[c[1],c[0]]);
+        for(const props of plan)lines.push({type:'Feature',properties:props,geometry:{type:'LineString',coordinates:coords}});
       }
-      return out;
-    };
-    const L = (coords, props) => lines.push({ type: 'Feature', properties: props, geometry: { type: 'LineString', coordinates: coords } });
-    // main roads have lane and edge lines; residential streets usually have none
-    for (const r of runs(s => (s.rank >= 3 && !s.rb && s.tags.lane_markings !== 'no' && (s.lanes >= 2 || s.tags.lane_markings === 'yes') ? (s.oneway ? 'one' : 'two') + '|' + s.width + '|' + (s.lanes || 0)+'|'+JSON.stringify(cycleLaneLayout(s)) : null))) {
-      const s = r.s, layout=cycleLaneLayout(s);
-      for(const off of laneMarkingOffsets(s)) L(r.coords,{k:'dash',w:.12,off});
-      L(r.coords, { k: 'solid', w: 0.15, off: layout.motorRight - 0.15 });
-      L(r.coords, { k: 'solid', w: 0.15, off: layout.motorLeft + 0.15 });
-    }
-    // Both mapped cycle reserves use exactly the same geometry as vehicle placement.
-    for (const side of ['left','right']) for(const r of runs(s=>{
-      const lane=cycleLaneLayout(s)[side];return lane?JSON.stringify(lane):null;
-    })){
-      const lane=cycleLaneLayout(r.s)[side];
-      L(r.coords,{k:'bike',w:Math.max(.3,lane.width-.12),off:lane.center});
-      L(r.coords,{k:'solid',w:.14,off:lane.inner});
+      start=i;plan=next;key=nextKey;
     }
     this.map.getSource('marks').setData({ type: 'FeatureCollection', features: polys });
     this.map.getSource('marklines').setData({ type: 'FeatureCollection', features: lines });
@@ -288,11 +276,14 @@ export class Renderer {
     const map = this.map, e = world.ego;
     const feats = [];
     const ep = world.pose(e);
+    const observing=this.observation?.world===world&&performance.now()<this.observation.expiresAt;
+    const lookOffset=observing?Number(this.observation.angle)||0:0;
+    if(observing)cam='driver';
     // Follow the car first, even if decorative 3D model code throws or loads slowly.
-    if(cam!=='free')this.camera(cam,ep.p,ep.h,dt);
+    if(cam!=='free')this.camera(cam,ep.p,ep.h,dt,lookOffset);
     if(this.lastView!==cam){
       this.lastView=cam;
-      const hideBaseExtrusions=cam==='driver'||cam==='top'||(cam==='chase'&&world.m.limited);
+      const hideBaseExtrusions=cam==='top'||(cam==='chase'&&world.m.limited);
       // Low-detail map tiles can contain oversized extrusions that hide the road.
       for(const b of this.baseBuildings||[]) try{map.setLayoutProperty(b.id,'visibility',hideBaseExtrusions?'none':'visible');}catch{}
       try{map.setLayoutProperty('practice-buildings','visibility',cam==='top'?'none':'visible');}catch{}
@@ -301,6 +292,7 @@ export class Renderer {
     }
     for(const v of world.vehicles){const ps=world.pose(v);v.rh=v.rh===undefined?ps.h:lerpAng(v.rh,ps.h,Math.min(1,dt*7));}
     const simple=this.forceSimple||!this.s3d.ready||this.s3d.failed;
+    if(simple&&this.s3d.hasLod2Buildings()&&!this.hadFallback)this.setScenery(world.m.buildings||[],false);
     if(!simple){
       try{
         this.s3d.sync(world,cam,simDt,blinkOn);
@@ -311,6 +303,7 @@ export class Renderer {
       }catch(err){
         console.warn('3D render unavailable; switching to road-focused rendering',err);
         this.forceSimple=true;try{if(map.getLayer('three-scene'))map.removeLayer('three-scene');}catch{}
+        this.setScenery(world.m.buildings||[],false);
       }
     }
     this.hadFallback=true;
@@ -324,7 +317,8 @@ export class Renderer {
       const ps = world.pose(v);
       v.rh = v.rh === undefined ? ps.h : lerpAng(v.rh, ps.h, Math.min(1, dt * 7));
       if (v === e && cam === 'driver') continue;
-      carParts(feats, ps.p, v.rh, v, v.blink && blinkOn, v === e);
+      if(v.kind==='bus')busParts(feats,ps.p,v.rh,v,blinkOn);
+      else carParts(feats, ps.p, v.rh, v, v.blink && blinkOn, v === e);
     }
 
     for (const a of world.agents) {
@@ -390,23 +384,16 @@ export class Renderer {
     }catch(err){console.warn('Unable to highlight scene target',err);return false;}
   }
 
-  camera(mode, p, hdg, dt) {
-    const map = this.map, H = map.getCanvas().clientHeight || 800;
-    // MapLibre pitch rises from straight down, so a higher Chase value lowers the view toward the road.
-    const cfg = {
-      driver: { pitch: 80, dist: 28, fwd: 1.5 },
-      chase: { pitch: 62, dist: 56, fwd: -38 },
-      drone: { pitch: 42, dist: 150, fwd: -80 },
-      top: { pitch: 0, dist: 220, fwd: 0 },
-    }[mode];
-    this.camBrg = this.lastCam !== mode ? hdg : lerpAng(this.camBrg, hdg, Math.min(1, dt * (mode === 'driver' ? 10 : 7)));
-    this.lastCam = mode;
-    const horiz = cfg.dist * Math.sin(cfg.pitch * D2R);
-    const camPos = move(p, hdg, cfg.fwd);
-    const center = move(camPos, this.camBrg, horiz);
-    const mpp = cfg.dist / (1.5 * H);
-    const zoom = clamp(Math.log2(M_PER_PX0(p[0]) / mpp), 3, 24);
-    map.jumpTo({ center: [center[1], center[0]], zoom, pitch: cfg.pitch, bearing: this.camBrg });
+  camera(mode, p, hdg, dt, lookOffset=0) {
+    const map=this.map,H=map.getCanvas().clientHeight||800;
+    const desired=(hdg+lookOffset+360)%360;
+    // Observation is a brief glance, not a change to the actual car position.
+    // Also reset the yaw on entering/leaving the glance so it does not trail.
+    this.camBrg=this.lastCam!==mode||this.lastLookOffset!==lookOffset?desired:lerpAng(this.camBrg,desired,Math.min(1,dt*(mode==='driver'?10:7)));
+    this.lastCam=mode;this.lastLookOffset=lookOffset;
+    const cfg=cameraGeometry(mode,p,hdg,this.camBrg,H);
+    if(!cfg)return;
+    map.jumpTo({center:[cfg.target[1],cfg.target[0]],zoom:cfg.zoom,pitch:cfg.pitch,bearing:this.camBrg});
   }
 
   overview() {
@@ -415,6 +402,7 @@ export class Renderer {
     this.model.coords.forEach(c => bb.extend([c[1], c[0]]));
     this.live = false;this.lastView=null;this.egoMarker?.remove();this.egoMarker=null;
     for(const b of this.baseBuildings||[])try{this.map.setLayoutProperty(b.id,'visibility','visible');}catch{}
+    if(this.s3d.lod2Root)this.s3d.lod2Root.visible=true;
     this.map.fitBounds(bb, { padding: fitPad(), pitch: 45, duration: 1200 });
   }
 }
@@ -461,6 +449,23 @@ function carParts(f, p, h, v, blink, isEgo) {
     add(f, p, h, hl - 0.25, hl + 0.05, Math.min(yA, yB), Math.max(yA, yB), 0.55, 0.75, '#ffb300');
     add(f, p, h, -hl - 0.05, -hl + 0.25, Math.min(yA, yB), Math.max(yA, yB), 0.6, 0.8, '#ffb300');
     add(f, p, h, hl - 1.5, hl - 1.32, s > 0 ? hw + 0.2 : -hw - 0.24, s > 0 ? hw + 0.24 : -hw - 0.2, 0.98, 1.08, '#ffb300');
+  }
+}
+
+function busParts(f,p,h,v,blink){
+  const hl=(v.len||10.5)/2,hw=(v.wid||2.5)/2;
+  for(const x of [-hl*.64,hl*.64])for(const side of [-1,1]){
+    const y=side*hw;
+    add(f,p,h,x-.42,x+.42,y-.13,y+.13,0,.84,'#202528');
+  }
+  add(f,p,h,-hl,hl,-hw,hw,.43,1.55,'#e4ebe8');
+  add(f,p,h,-hl,hl,-hw,hw,1.03,1.32,'#187d78');
+  add(f,p,h,-hl+.04,hl-.04,-hw+.02,hw-.02,1.55,2.77,'#263947',1);
+  add(f,p,h,-hl+.03,hl-.03,-hw,hw,2.77,3.1,'#e4ebe8');
+  for(const side of [-1,1]){
+    const y=side*(hw-.2);
+    add(f,p,h,-hl-.025,-hl+.03,y-.12,y+.12,.96,1.34,v.brake?'#ef3333':'#862525');
+    if(blink&&(v.hazards||v.blink===side))for(const x of [-hl,hl])add(f,p,h,x-.035,x+.035,y-.1,y+.1,1.38,1.5,'#ffb300');
   }
 }
 

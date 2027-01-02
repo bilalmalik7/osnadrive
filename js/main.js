@@ -4,22 +4,27 @@ import { buildModel } from './analyze.js';
 import { World } from './sim.js';
 import { Renderer } from './render.js';
 import { thoughtFor, QUIZ, RULES, speedSign, TITLES } from './content.js';
-import { angDiff, clamp } from './geo.js';
+import { angDiff, clamp, hav } from './geo.js';
 import { inputState } from './practice.js';
 import { examModel, examResult } from './exam.js';
-import { loadCityRoute } from './city-pack.js';
+import { loadCityRoute, CITY_PACK_URL, validateCityManifest } from './city-pack.js';
 import { loadTerrain, terrainSummary } from './terrain.js';
-import { hasRightCycleLane } from './road.js';
+import { hasRightCycleLane, laneTopology } from './road.js';
 import { quizContext } from './quiz-context.js';
 
 const PRESETS = [
   { name: 'Hbf → Dom', desc: 'City centre, many traffic lights', a: [52.2728, 8.0618], an: 'Osnabrück Hauptbahnhof', b: [52.2776, 8.0440], bn: 'Dom St. Peter' },
+  { name: 'Dom → Hbf', desc: 'City centre • return', a: [52.2776, 8.0440], an: 'Dom St. Peter', b: [52.2728, 8.0618], bn: 'Osnabrück Hauptbahnhof' },
   { name: 'Altstadt → Wüste', desc: 'Tempo-30, right before left', a: [52.2790, 8.0420], an: 'Altstadt', b: [52.2620, 8.0300], bn: 'Wüste' },
+  { name: 'Wüste → Altstadt', desc: 'Residential • return', a: [52.2620, 8.0300], an: 'Wüste', b: [52.2790, 8.0420], bn: 'Altstadt' },
   { name: 'Neumarkt → Westerberg', desc: 'Reference route • uni campus', a: [52.2727, 8.0449], an: 'Neumarkt', b: [52.2838, 8.0230], bn: 'Westerberg' },
   { name: 'Westerberg → Neumarkt', desc: 'Reference route • return trip', a: [52.2838, 8.0230], an: 'Westerberg', b: [52.2727, 8.0449], bn: 'Neumarkt' },
   { name: 'Rosenplatz → Schinkel', desc: 'Residential', a: [52.2660, 8.0545], an: 'Rosenplatz', b: [52.2800, 8.0800], bn: 'Schinkel' },
+  { name: 'Schinkel → Rosenplatz', desc: 'Residential • return', a: [52.2800, 8.0800], an: 'Schinkel', b: [52.2660, 8.0545], bn: 'Rosenplatz' },
   { name: 'Hbf → Nahne', desc: 'Main roads, 50-60', a: [52.2728, 8.0618], an: 'Hauptbahnhof', b: [52.2480, 8.0620], bn: 'Nahne' },
+  { name: 'Nahne → Hbf', desc: 'Main roads • return', a: [52.2480, 8.0620], an: 'Nahne', b: [52.2728, 8.0618], bn: 'Hauptbahnhof' },
   { name: 'Eversburg → Hafen', desc: 'Wide roads', a: [52.2930, 7.9980], an: 'Eversburg', b: [52.2970, 8.0400], bn: 'Hafen' },
+  { name: 'Hafen → Eversburg', desc: 'Wide roads • return', a: [52.2970, 8.0400], an: 'Hafen', b: [52.2930, 7.9980], bn: 'Eversburg' },
 ];
 
 const $ = id => document.getElementById(id);
@@ -38,7 +43,7 @@ PRESETS.forEach(p => {
   c.setAttribute('aria-pressed', 'false');
   const title = document.createElement('strong'), desc = document.createElement('small');
   title.textContent = p.name; desc.textContent = p.desc;
-  c.append(title, desc);
+  c.append(title, desc);c.dataset.start=p.a.join(',');c.dataset.end=p.b.join(',');
   c.onclick = () => {
     setPoint('from', p.a, p.an,'de'); setPoint('to', p.b, p.bn,'de');
     document.querySelectorAll('.chip').forEach(b => b.setAttribute('aria-pressed', String(b === c)));
@@ -46,6 +51,13 @@ PRESETS.forEach(p => {
   };
   $('presets').appendChild(c);
 });
+// Label local packs from the deployed registry, not from assumptions about a route.
+fetch(CITY_PACK_URL,{signal:AbortSignal.timeout(5000)}).then(r=>{if(!r.ok)throw Error('Registry unavailable');return r.json();}).then(data=>{
+  const manifest=validateCityManifest(data);let count=0;
+  for(const chip of document.querySelectorAll('.chip')){const a=chip.dataset.start.split(',').map(Number),b=chip.dataset.end.split(',').map(Number);
+    if(manifest.routes.some(x=>hav(a,x.from)<12&&hav(b,x.to)<12)){chip.classList.add('local-route');chip.title='Self-hosted mapped route';count++;}}
+  $('routePackStatus').textContent=count?count+' local routes':'';
+}).catch(()=>{});
 function collapsePlanner(collapsed) {
   $('planner').classList.toggle('collapsed', collapsed);
   const b = $('btnCollapse');
@@ -190,7 +202,7 @@ function showSummary(m) {
       <div class="stat"><b>${turns.filter(t => t.dir === 'right').length}</b><span>Right turns</span></div>
       <div class="stat"><b>${c(['roundabout'])}</b><span>Roundabouts</span></div>
       <div class="stat"><b>${Math.round(m.matched * 100)}%</b><span>OSM road match</span></div>
-    </div><div class="hint">${m.cityPackVersion?'Local reference-city route package. ':''}${m.detailsPending?'Detailed signs are loading in the background. You can already drive. ':m.limited?'Detailed road data temporarily unavailable. Route geometry only; signals and signs may be missing. ':''}Mapped width coverage: ${Math.round(m.measured * 100)}% · mapped speed coverage: ${Math.round((m.speedCoverage||0)*100)}%. Other widths and some limits are estimated; not a surveyed road model.</div>`;
+    </div><div class="hint">${m.cityPackVersion?'Local reference-city route package. ':''}${m.detailsPending?'Detailed signs are loading in the background. You can already drive. ':m.limited?'Detailed road data temporarily unavailable. Route geometry only; signals and signs may be missing. ':''}Mapped width: ${Math.round(m.measured * 100)}% · mapped speed: ${Math.round((m.speedCoverage||0)*100)}% · lane count: ${Math.round(m.seg.reduce((n,s,i)=>n+(s.lanes>0?m.line.cum[i+1]-m.line.cum[i]:0),0)/Math.max(1,m.total)*100)}%. Other widths and some limits are estimated; not a surveyed road model.</div>`;
   if(m.cityPackSources?.length){
     const source=document.createElement('div');source.className='hint';
     source.textContent='Data: '+[...new Set(m.cityPackSources.map(s=>s.attribution+' · '+s.licence))].join(' | ');
@@ -241,7 +253,7 @@ function startLesson() {
   if(candidate.exam&&!candidate.examEligible){toast(candidate.examBlockReason);$('btnPlay').textContent='▶ Drive';return false;}
   S.model=candidate;
   R.setRoute(S.model);R.map.stop();
-  S.world = new World(S.model, { density: S.density, manual: S.mode !== 'auto', input:S.input, quiz:S.mode!=='exam'&&$('chkQuiz').checked });
+  S.world = new World(S.model, { density: S.density, manual: S.mode !== 'auto', observations:S.mode!=='auto', input:S.input, quiz:S.mode!=='exam'&&$('chkQuiz').checked });
   S.world.exam=S.mode==='exam';
   $('driverControls').classList.toggle('hidden',!S.world.manual);
   $('speed').classList.toggle('hidden',S.world.manual);
@@ -259,7 +271,7 @@ function startLesson() {
   R.map.keyboard?.disable();
   for (const id of ['nav', 'dash', 'street', 'score', 'journey']) $(id).classList.remove('hidden');
   setCam(S.cam === 'free' ? 'chase' : S.cam);
-  if(S.world.exam) think({think:'Mock exam: drive to the destination. Hold W/Gas, brake with S, and signal with Q/E. The navigation shows your next instruction.',rule:'Simulated exam exercises may differ from actual signs. Unmapped sections use a 30 km/h exercise limit. Not an official test.'});
+  if(S.world.exam) think({think:'Mock exam: drive to the destination. Hold W/Gas, brake with S, signal with Q/E and check mirrors/shoulders using keys 1–4. The navigation shows your next instruction.',rule:'Simulated exam exercises may differ from actual signs. Unmapped sections use a 30 km/h exercise limit. Not an official test.'});
   else if(S.world.manual) think({think:'Hold W or Gas to accelerate. You can also tap Assisted drive to move automatically, then brake or tap again to stop the assistance.',rule:'Route-assisted practice; traffic and scoring are simulated.'});
   else think(thoughtFor('prestart'));
   updateScore();
@@ -363,7 +375,7 @@ function think(th) {
 }
 
 function checkSceneQuiz(w){
-  if(S.paused||S.cam==='free'||!S.pendingQuiz?.length||!$('chkQuiz').checked||w.exam)return;
+  if(observing()||S.paused||S.cam==='free'||!S.pendingQuiz?.length||!$('chkQuiz').checked||w.exam)return;
   S.pendingQuiz=S.pendingQuiz.filter(q=>q.until>=w.ego.d&&!S.asked.has(q.id));
   for(const q of S.pendingQuiz){
     const context=quizContext(w,q.key,q.event);
@@ -451,6 +463,7 @@ function loop(now) {
   const blinkOn = (w.t * 1.5) % 1 < 0.5;
   try {
     R.frame(w, S.cam, rdt, blinkOn, w.t-timeBefore);
+    if(!observing()&&R.observation)clearObservation();
     checkSceneQuiz(w);
   } catch (err) {
     if (!loop.err) { loop.err = err; console.error(err); R.forceSimple=true; }
@@ -501,6 +514,7 @@ function hud(w, dt, blinkOn) {
     clear: '⛔ Junction not clear', start: '🔑 Preparing to pull away', follow: '🚗 Queueing behind car', arrive: '🏁 Arrived' };
   let txt, cls;
   if (e.v < 0.25) { txt = WAIT[e.reason] || (w.manual?'Hold W / Gas to move':'⏸ Stopped'); cls = 'stop'; }
+  else if(w.manual&&e.gripLimited&&!w.input.cruise){txt='Slow down · estimated corner grip exceeded';cls='warn';}
   else if (e.a < -0.6) { txt = e.reason && WAIT[e.reason] && !['arrive', 'start'].includes(e.reason) ? '🦶 Braking: ' + WAIT[e.reason].replace(/^\S+\s/, '').toLowerCase() : '🦶 Braking'; cls = 'warn'; }
   else if (e.a > 0.4) { txt = '⬆ Accelerating'; cls = 'go'; }
   else { txt = '➡ Cruising'; cls = ''; }
@@ -527,7 +541,8 @@ function hud(w, dt, blinkOn) {
   $('navLight').classList.toggle('hidden', !nl);
   if (nl) $('navLight').dataset.state = w.sig(nl);
   $('dash').classList.toggle('driver-compact', S.cam === 'driver');
-  const lanes=segment.lanes>0?segment.lanes+' mapped lane'+(segment.lanes===1?'':'s'):'lane count unavailable';
+  const topology=laneTopology(segment), own=topology.slots.filter(s=>s.direction==='forward'&&s.eligible).length;
+  const lanes=topology.explicit&&!topology.ambiguous&&own>0?own+' car lane'+(own===1?'':'s')+' this direction':segment.lanes>0?segment.lanes+' mapped lane'+(segment.lanes===1?'':'s'):'lane count unavailable';
   $('street').textContent=(name?name:'Unnamed road')+' · '+lanes;
 
   // cockpit
@@ -573,8 +588,22 @@ function syncDriveInput(){
   });
 }
 function resetInput(signal){
-  pressedKeys.clear(); heldButtons.clear();cruise=false; if(signal)S.input.signal=0; syncDriveInput();
+  clearObservation(); pressedKeys.clear(); heldButtons.clear();cruise=false; if(signal)S.input.signal=0; syncDriveInput();
 }
+const observationKeys={Digit1:'mirrorLeft',Digit2:'mirrorRight',Digit3:'shoulderLeft',Digit4:'shoulderRight'};
+function observing(){return R.observation?.world===S.world&&performance.now()<R.observation.expiresAt;}
+function clearObservation(){if(!R.observation)return;R.observation=null;$('observationStatus').classList.add('hidden');$('cockpit').classList.toggle('hidden',!(S.cam==='driver'&&S.running));}
+function observationView(action){
+  if(!driveActive())return;
+  if(S.cam==='free')setCam('chase');
+  S.world.observe(action);
+  const left=action.endsWith('Left'),mirror=action.startsWith('mirror');
+  R.observation={world:S.world,expiresAt:performance.now()+1200,angle:(left?-1:1)*(mirror?145:105)};
+  $('cockpit').classList.add('hidden');
+  $('observationStatus').textContent=(left?'Left':'Right')+(mirror?' rear observation':' shoulder observation');
+  $('observationStatus').classList.remove('hidden');
+}
+document.querySelectorAll('[data-observe]').forEach(b=>b.onclick=()=>observationView(b.dataset.observe));
 function toggleIndicator(n){const val=n==='signalLeft'?-1:1;S.input.signal=S.input.signal===val?0:val; syncDriveInput();}
 document.querySelectorAll('[data-drive]').forEach(b=>{
   const n=b.dataset.drive;
@@ -587,6 +616,7 @@ document.addEventListener('keydown',e=>{
   if(e.code==='Space'&&S.running&&$('modal').classList.contains('hidden')&&!e.target.closest('button,[role="button"]')){
     e.preventDefault(); if(!e.repeat)$('btnPlay').click();return;
   }
+  if(observationKeys[e.code]&&driveActive()){e.preventDefault();if(!e.repeat)observationView(observationKeys[e.code]);return;}
   const action=keyMap[e.code];if(!action||!driveActive())return;
   e.preventDefault();if(action.startsWith('signal')){if(!e.repeat)toggleIndicator(action);}
   else{pressedKeys.add(e.code);syncDriveInput();}

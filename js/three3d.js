@@ -7,6 +7,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { D2R, local } from './geo.js';
 import { SIGNS, speedSign } from './content.js';
 import { localOriginTransform, lod2BuildingTone, mercatorCameraToLocal, segmentOccludedByTriangles } from './lod2.js';
+import { vehicleVisualScale } from './visual-geometry.js';
 
 // q = Quaternius (CC0, realistic proportions, repaintable), k = Kenney (CC0) for vans/trucks
 const CARS = [
@@ -22,7 +23,6 @@ const PAINT = [[0xb9bdc3, 5], [0x3a3d42, 4], [0x18191c, 4], [0xf1f1ee, 4], [0x5c
 const FIXED = /^(Black|Grey|Windows|Headlights|TailLights|WhiteLights|BlueLights|Material\.007)$/;const PEOPLE = 'abcdefgh'.split('');
 const yaw = brg => Math.PI - brg * D2R;           // model +z (front) → map bearing
 const hash = n => { const x = Math.sin(n * 12.9898) * 43758.5453; return x - Math.floor(x); };
-const EGO_VISUAL_SCALE = 0.88;
 
 export class Scene3D {
   constructor(map) {
@@ -64,7 +64,7 @@ export class Scene3D {
       root.scale.setScalar(s);
       root.position.y = -box.min.y * s;
       const wrap = new THREE.Group(); wrap.add(root);
-      this.people.push({ tpl: wrap, clips: g.animations });
+      this.people.push({ name:c, tpl: wrap, clips: g.animations });
     });
     const treeJob = get('assets/tree-large.glb').then(g => {
       const box = new THREE.Box3().setFromObject(g.scene), s = 1 / (box.max.y - box.min.y);
@@ -74,6 +74,8 @@ export class Scene3D {
     }).catch(() => null);
     await Promise.allSettled([...carJobs, ...pplJobs, treeJob]);
     if (!this.cars.length || !this.people.length) throw new Error('Required vehicle or pedestrian assets unavailable');
+    this.cars.sort((a,b)=>CARS.findIndex(c=>c.f===a.name)-CARS.findIndex(c=>c.f===b.name));
+    this.people.sort((a,b)=>a.name.localeCompare(b.name));
     this.totalWt = this.cars.reduce((a, c) => a + c.wt, 0);
     this.ready = true;
   }
@@ -283,7 +285,7 @@ export class Scene3D {
     for (const c of model.parked) {
       const at = line.at(c.d);
       const car = this.makeCar(Math.floor(hash(c.d * 7.3 + c.side) * 1e6), false, { parked: true });
-      car.g.traverse(o => { if (o.isMesh) o.castShadow = true; });
+      car.g.traverse(o => { if (o.isMesh && o.name!=='contact-shadow') o.castShadow = true; });
       add(car.g, local(at.p, at.brg, 0, c.lat), c.perp ? at.brg + 90 : c.side > 0 || model.oneway(c.d) ? at.brg : at.brg + 180);
     }
     if (this.treeTpl) {
@@ -297,24 +299,42 @@ export class Scene3D {
   }
 
   // ---------------- vehicles & people ----------------
-  pickCar(seed) {
-    let r = hash(seed + 1) * this.totalWt;
-    for (const c of this.cars) { r -= c.wt; if (r <= 0) return c; }
-    return this.cars[0];
+  pickCar(seed,dimensions) {
+    // Do not depict an ordinary 4.4m collision footprint with a seven-metre truck.
+    const matching=this.cars.filter(c=>!dimensions||!Number.isFinite(dimensions.len)||Math.abs(c.l-dimensions.len)<=dimensions.len*.19);
+    const candidates=matching.length?matching:this.cars;
+    let r=hash(seed+1)*candidates.reduce((a,c)=>a+c.wt,0);
+    for(const c of candidates){ r-=c.wt;if(r<=0)return c; }
+    return candidates[0];
+  }
+  contactShadow(w,l){
+    if(!this.mats.contactShadow){
+      const canvas=document.createElement('canvas');canvas.width=canvas.height=64;
+      const ctx=canvas.getContext('2d');
+      const alpha=ctx.createRadialGradient(32,32,8,32,32,32);
+      alpha.addColorStop(0,'rgba(12,15,17,0.42)');alpha.addColorStop(.58,'rgba(12,15,17,0.21)');alpha.addColorStop(1,'rgba(12,15,17,0)');
+      ctx.fillStyle=alpha;ctx.fillRect(0,0,64,64);
+      const tex=new THREE.CanvasTexture(canvas);tex.colorSpace=THREE.SRGBColorSpace;
+      this.mats.contactShadow=new THREE.MeshBasicMaterial({map:tex,transparent:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1});
+    }
+    const mesh=new THREE.Mesh(new THREE.PlaneGeometry(w*1.14,l*1.02),this.mats.contactShadow);
+    mesh.name='contact-shadow';mesh.rotation.x=-Math.PI/2;mesh.position.y=.018;return mesh;
   }
   makeCar(seed, isEgo = false, opts = {}) {
-    const c = isEgo ? this.cars.find(x => x.name === 'qcars/normal_car1') || this.cars[0] : this.pickCar(seed);
+    const c=isEgo?this.cars.find(x=>x.name==='qcars/normal_car1')||this.cars[0]:this.pickCar(seed,opts.dimensions);
     const g = new THREE.Group();
     const body = c.tpl.clone(true);
     g.add(body);
-    const contact = new THREE.Mesh(new THREE.CircleGeometry(1,32), new THREE.MeshBasicMaterial({color:0x101619,transparent:true,opacity:.18,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1}));
-    contact.rotation.x=-Math.PI/2; contact.position.y=.018; contact.scale.set(c.w*.49,c.l*.46,1); g.add(contact);
+    g.add(this.contactShadow(c.w,c.l));
+    g.updateMatrixWorld(true);
     const wheels = [], fronts = [];
     const paint = isEgo ? 0xf4f4f2 : c.taxi ? 0xeae3c8 : pickPaint(seed);
     const tail = [];
     body.traverse(o => {
       if (o.userData.pivot) {
         wheels.push(o); if (/front|Front/.test(o.name)) fronts.push(o); o.rotation.order = 'YXZ';
+        const size=new THREE.Box3().setFromObject(o).getSize(new THREE.Vector3());
+        o.userData.radius=Math.max(.15,Math.min(.6,size.y*.5));
       }
       if (!o.isMesh) return;
       o.castShadow = true;
@@ -355,7 +375,7 @@ export class Scene3D {
     const g=new THREE.Group(),body=new THREE.MeshStandardMaterial({color:0xe4ebe8,roughness:.72}),stripe=new THREE.MeshStandardMaterial({color:0x187d78,roughness:.55}),
       glass=new THREE.MeshStandardMaterial({color:0x253947,metalness:.25,roughness:.22}),rubber=new THREE.MeshStandardMaterial({color:0x202428,roughness:.9}),
       lamp=new THREE.MeshStandardMaterial({color:0xffa51e,emissive:0x8a3d00}),red=new THREE.MeshStandardMaterial({color:0xd32323,emissive:0x5a0000});
-    const wheels=[];
+    const wheels=[];g.add(this.contactShadow(2.5,10.4));
     const addBox=(w,h,l,x,y,z,material)=>{
       const mesh=new THREE.Mesh(new THREE.BoxGeometry(w,h,l),material);
       mesh.position.set(x,y,z);mesh.castShadow=true;mesh.receiveShadow=true;g.add(mesh);return mesh;
@@ -370,7 +390,8 @@ export class Scene3D {
       addBox(.05,1.42,.045,side*1.27,2.2,-4.45,stripe);
       for(const z of [-3.35,3.35]){
         const wheel=new THREE.Mesh(new THREE.CylinderGeometry(.42,.42,.18,14),rubber);
-        wheel.rotation.z=Math.PI/2;wheel.position.set(side*1.18,.43,z);wheel.castShadow=true;g.add(wheel);wheels.push(wheel);
+        const pivot=new THREE.Group();pivot.position.set(side*1.18,.42,z);pivot.userData.radius=.42;
+        wheel.rotation.z=Math.PI/2;wheel.castShadow=true;pivot.add(wheel);g.add(pivot);wheels.push(pivot);
       }
     }
     addBox(2.35,.2,.16,0,.62,5.22,stripe);addBox(2.35,.2,.16,0,.62,-5.22,stripe);
@@ -384,7 +405,7 @@ export class Scene3D {
       const tail=new THREE.Mesh(new THREE.BoxGeometry(.14,.28,.05),red);
       tail.position.set(side*1.08,1.27,-5.27);g.add(tail);
     }
-    return {g,wheels,fronts:[],brake:[],tail:[],blinkL,blinkR,spin:0,driver:null};
+    return {g,wheels,fronts:[],brake:[],tail:[],blinkL,blinkR,spin:0,driver:null,c:{w:2.5,l:10.4,h:3.13}};
   }
   paint(hex) {
     const k = 'p' + hex;
@@ -405,26 +426,54 @@ export class Scene3D {
     return { g, mixer, actions, cur: anim };
   }
   makeBike(seed) {
-    const g = new THREE.Group();
-    const dark = new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.5, metalness: 0.4 });
-    const frameM = new THREE.MeshStandardMaterial({ color: [0xc62828, 0x1565c0, 0x2e7d32, 0x222222][Math.floor(hash(seed) * 4)], metalness: 0.5, roughness: 0.4 });
-    for (const z of [-0.52, 0.52]) {
-      const w = new THREE.Mesh(new THREE.TorusGeometry(0.33, 0.035, 8, 24), dark);
-      w.rotation.y = Math.PI / 2; w.position.set(0, 0.35, z); w.castShadow = true; g.add(w);
+    const g=new THREE.Group(),radius=.33;
+    const dark=new THREE.MeshStandardMaterial({color:0x232527,roughness:.8});
+    const steel=new THREE.MeshStandardMaterial({color:0xaeb5b6,roughness:.38,metalness:.65});
+    const frameM=new THREE.MeshStandardMaterial({color:[0xb62828,0x245a91,0x2e6a46,0x31373c][Math.floor(hash(seed)*4)],metalness:.45,roughness:.35});
+    const front=.57,rear=-.57,axleY=.365;
+    const seat=[0,1.02,-.26],crank=[0,.43,-.04],head=[0,.95,.4],headBottom=[0,.73,.43];
+    const tube=(a,b,r,material)=>{
+      const from=new THREE.Vector3(...a),to=new THREE.Vector3(...b),dir=to.clone().sub(from);
+      if(dir.lengthSq()<1e-8)return;
+      const m=new THREE.Mesh(new THREE.CylinderGeometry(r,r,dir.length(),8),material);
+      m.position.copy(from.clone().add(to).multiplyScalar(.5));
+      m.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),dir.normalize());m.castShadow=true;g.add(m);return m;
+    };
+    const wheels=[];
+    for(const z of [rear,front]){
+      const pivot=new THREE.Group();pivot.position.set(0,axleY,z);g.add(pivot);wheels.push(pivot);
+      // Fixed wheel geometry inside an x-axle pivot; no tumble/camber as it spins.
+      const tyre=new THREE.Mesh(new THREE.TorusGeometry(radius,.035,8,32),dark);
+      tyre.rotation.y=Math.PI/2;tyre.castShadow=true;pivot.add(tyre);
+      const rim=new THREE.Mesh(new THREE.TorusGeometry(radius-.045,.012,6,32),steel);
+      rim.rotation.y=Math.PI/2;pivot.add(rim);
+      for(let i=0;i<8;i++){
+        const spoke=new THREE.Mesh(new THREE.CylinderGeometry(.006,.006,radius-.05,4),steel);
+        const angle=i*Math.PI/4;
+        spoke.rotation.x=angle;spoke.position.set(0,Math.cos(angle)*(radius-.05)/2,Math.sin(angle)*(radius-.05)/2);
+        pivot.add(spoke);
+      }
     }
-    const tube = (len, x, y, z, rx) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, len, 6), frameM); m.position.set(x, y, z); m.rotation.x = rx; m.castShadow = true; g.add(m); };
-    tube(0.9, 0, 0.62, 0.05, Math.PI / 2.4); tube(0.55, 0, 0.6, -0.3, -0.5); tube(0.6, 0, 0.82, 0.15, Math.PI / 2);
-    const rider = this.makePerson(seed + 5, 'drive');
-    rider.g.scale.setScalar(0.92);
-    rider.g.position.set(0, 0.22, -0.12);
-    g.add(rider.g);
-    return { g, mixer: rider.mixer, rider };
+    for(const [a,b] of [[seat,crank],[seat,head],[head,headBottom],[headBottom,crank],[crank,[0,axleY,rear]],[seat,[0,axleY,rear]],[headBottom,[0,axleY,front]]])tube(a,b,.026,frameM);
+    tube(head,[0,1.09,.39],.022,steel);
+    tube([-.29,1.09,.39],[.29,1.09,.39],.023,dark);
+    const saddle=new THREE.Mesh(new THREE.BoxGeometry(.14,.055,.28),dark);saddle.position.set(0,1.04,-.26);g.add(saddle);
+    for(const x of [-.135,.135]){
+      const pedal=new THREE.Mesh(new THREE.BoxGeometry(.15,.035,.075),dark);pedal.position.set(x,.43,-.04);g.add(pedal);
+    }
+    const reflector=new THREE.Mesh(new THREE.BoxGeometry(.09,.065,.028),new THREE.MeshBasicMaterial({color:0xd32929}));
+    reflector.position.set(0,.84,rear+.14);g.add(reflector);
+    g.add(this.contactShadow(.55,1.65));
+    const rider=this.makePerson(seed+5,'drive');
+    rider.g.scale.setScalar(.91);rider.g.position.set(0,.26,-.12);g.add(rider.g);
+    return {g,mixer:rider.mixer,rider,wheels,radius,spin:0};
   }
 
   // ---------------- per frame ----------------
   sync(world, cam, dt, blinkOn) {
     if (!this.ready || !this.scene) return;
-    this.lod2Root.visible = cam !== 'driver';
+    // Driver view gets the real municipal geometry too; only hide height in top view.
+    this.lod2Root.visible=cam!=='top';
     const e = world.ego, ep = world.pose(e);
     this.setOrigin(ep.p);
     // Building vertices keep their route anchor while the render origin follows the car.
@@ -439,24 +488,25 @@ export class Scene3D {
     this.sun.target.position.set(0, 0, 0);
 
     const seen = new Set();
-    const place = (key, make, p, h, fn, visualScale=1) => {
+    const place = (key, make, p, h, fn, dimensions) => {
       let o = this.objs.get(key);
       if (!o) { o = make(); this.objs.set(key, o); this.dynRoot.add(o.g); }
       seen.add(key);
-      o.g.position.copy(this.toLocal(p, 0.015));
-      o.g.rotation.y = yaw(h);
-      o.g.scale.setScalar(visualScale);
+      o.g.position.copy(this.toLocal(p,.005));
+      o.g.rotation.y=yaw(h);
+      if(o.c)o.g.scale.set(...vehicleVisualScale(o.c,dimensions));
+      else o.g.scale.setScalar(typeof dimensions==='number'?dimensions:1);
       if (fn) fn(o);
       return o;
     };
     for (const v of world.vehicles) {
       const ps = world.pose(v), isEgo = v === e;
-      const o = place('v' + v.id, () => v.kind==='bus'?this.makeBus():this.makeCar(v.id * 13.1, isEgo), ps.p, v.rh ?? ps.h, o => this.animCar(o, v, dt, blinkOn),isEgo?EGO_VISUAL_SCALE:1);
+      const o = place('v' + v.id, () => v.kind==='bus'?this.makeBus():this.makeCar(v.id*13.1,isEgo,{dimensions:v}), ps.p, ps.h, o => this.animCar(o,v,dt,blinkOn),v);
       o.g.visible = !(isEgo && cam === 'driver');
     }
     for (const a of world.agents) {
       const ps = world.agentPose(a);
-      if (a.kind === 'car') place('a' + a.id, () => this.makeCar(a.id * 7.7), ps.p, ps.h, o => this.animCar(o,{...a,v:a.motionV??a.v,brake:(a.motionV??a.v)<.1,rh:ps.h},dt,false));
+      if (a.kind === 'car') place('a' + a.id, () => this.makeCar(a.id*7.7,false,{dimensions:a}), ps.p, ps.h, o => this.animCar(o,{...a,v:a.motionV??a.v,brake:(a.motionV??a.v)<.1,rh:ps.h},dt,false),a);
       else if (a.kind === 'bike') place('a' + a.id, () => this.makeBike(a.id), ps.p, ps.h, o => { const travel=(a.motionV??0)*dt; o.mixer.update(travel>0?dt:0); spinBike(o,travel); });
       else place('a' + a.id, () => this.makePerson(a.id, 'idle'), ps.p, ps.h, o => {
         const want = a.delay > 0 ? 'idle' : 'walk';
@@ -476,11 +526,10 @@ export class Scene3D {
   }
 
   animCar(o, v, dt, blinkOn) {
-    const sp = (v.v || 0) * dt / 0.33;
-    o.spin += sp;
+    const travel=(v.v||0)*dt;
     const steer = o.prevH === undefined ? 0 : THREE.MathUtils.clamp(((((v.rh ?? 0) - o.prevH + 540) % 360) - 180) / Math.max(dt, 1e-3) * 0.02, -0.5, 0.5);
     o.prevH = v.rh;
-    for (const w of o.wheels) { w.rotation.x = o.spin; }
+    for(const w of o.wheels){const r=(w.userData.radius||.33)*o.g.scale.y;w.rotation.x=(w.rotation.x+travel/r)%(2*Math.PI);}
     for (const w of o.fronts) w.rotation.y = -steer;
     const braking = v.brake;
     for (const b of o.brake) b.material.color.setHex(braking ? 0xff1a1a : 0x4a0606);
@@ -534,7 +583,7 @@ function normalize(scene, w, h, l) {
   return wrap;
 }
 
-function spinBike(o, ds) { o.g.children.forEach(c => { if (c.geometry && c.geometry.type === 'TorusGeometry') c.rotation.x += ds / 0.33; }); }
+function spinBike(o,ds){o.spin=(o.spin+ds/o.radius)%(2*Math.PI);for(const wheel of o.wheels)wheel.rotation.x=o.spin;}
 
 const texCache = new Map();
 function svgTexture(svg) {

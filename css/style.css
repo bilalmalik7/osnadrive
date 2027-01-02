@@ -329,3 +329,13 @@ body:has(#driverControls:not(.hidden)) .lod2-attribution::after {
   content: attr(data-compact);
   font-size: 9px;
 }
+
+/* Explicit observation views for route-assisted practice. */
+.observation-controls{display:flex;gap:5px;margin-top:8px;justify-content:center;flex-wrap:wrap}
+.observe-key{border:1px solid #bacbd8;background:#eef5f8;color:#193044;border-radius:7px;padding:5px 8px;font:inherit;font-weight:650;font-size:11px;cursor:pointer}
+.observe-key:focus-visible{outline:2px solid #10b981;outline-offset:2px}.observe-key:hover{background:#d6e8ed}
+#observationStatus{position:absolute;left:50%;top:24%;transform:translateX(-50%);z-index:18;background:#142b40ee;color:white;border:1px solid #a3c8d8;border-radius:8px;padding:9px 16px;font-weight:700;pointer-events:none;box-shadow:0 6px 22px #0005}
+body:has(#driverControls:not(.hidden)) #street{bottom:255px}body:has(#driverControls:not(.hidden)) #thought{bottom:265px}
+@media(max-width:900px){.observe-key{padding:4px 6px;font-size:10px}.observation-controls{margin-top:5px}body:has(#driverControls:not(.hidden)) #street{bottom:230px}body:has(#driverControls:not(.hidden)) #thought{bottom:auto}body:has(#driverControls:not(.hidden)) #dash{bottom:235px}}
+
+.route-label{display:flex;align-items:center;justify-content:space-between;gap:6px}.route-pack-status{font-size:10px;text-transform:none;font-weight:650;color:#98e6d3;letter-spacing:0}.chip.local-route strong:after{content:'';display:inline-block;width:6px;height:6px;border-radius:50%;background:#61d9c0;margin-left:6px;vertical-align:2px}.chips{max-height:225px;overflow:auto;scrollbar-width:thin;padding:1px 3px 1px 1px}.chip{min-height:57px}.observe-key{background:#1b3245;color:#e5f3f5;border-color:#446473}.observe-key:hover{background:#285667}
