@@ -1,0 +1,34 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync,readdirSync} from 'node:fs';
+import {gunzipSync} from 'node:zlib';
+import {exportScene} from '../scripts/export-engine-scene.mjs';
+import {convertUnity} from '../scripts/export-unity-pilot.mjs';
+const dir=new URL('../data/osnabrueck/',import.meta.url),json=p=>JSON.parse(p.endsWith('.gz')?gunzipSync(readFileSync(new URL(p,dir))):readFileSync(new URL(p,dir)));
+const id='neumarkt-westerberg',manifest=json('manifest.json'),entry=manifest.routes.find(r=>r.id===id);
+const scene=exportScene(json('routes/'+id+'.json.gz'),entry,json(entry.lod2)),expected=convertUnity(scene);
+const resourceDir=new URL('../unity/Assets/Resources/OsnaDrive/Pilot/',import.meta.url);
+const chunks=readdirSync(resourceDir).filter(x=>/^pilot-\d+\.bytes$/.test(x)).sort();
+const bytes=Buffer.concat(chunks.map(x=>readFileSync(new URL(x,resourceDir))));
+const actual=JSON.parse(gunzipSync(bytes));
+test('Unity resource is a deterministic, complete export of the local licensed route',()=>{
+ assert.ok(chunks.length>0);
+ assert.deepEqual(chunks,chunks.map((_,i)=>'pilot-'+String(i).padStart(3,'0')+'.bytes'));
+ assert.deepEqual(actual,expected);
+ assert.equal(actual.route.length,scene.route.length);
+ assert.equal(actual.roads.length,scene.surfaces.road.length);
+ assert.equal(actual.buildings.filter(b=>b.official).length,scene.buildings.official.length);
+ assert.ok(actual.attribution.includes('OpenStreetMap')&&actual.attribution.includes('CC BY 4.0'));
+ assert.ok(actual.roadDeckStatus.startsWith('Unverified'));
+ assert.ok(actual.paths.some(p=>p.kind==='cycle'&&!p.estimated));
+ assert.ok(actual.paths.some(p=>p.kind==='foot'&&p.estimated));
+});
+test('Unity DTO has finite vectors and a normalized spawn, flat deck, and mapped lane evidence',()=>{
+ const vectors=[...actual.route,actual.startPosition,actual.startForward,...actual.roads.flatMap(p=>p.vertices),...actual.curbs.flatMap(p=>p.vertices),...actual.paths.flatMap(p=>p.vertices),...actual.buildings.flatMap(b=>[...b.footprint,...b.surfaces.flatMap(s=>s.vertices)]),...actual.hazards.flatMap(h=>[h.position,h.stopPosition])];
+ assert.ok(vectors.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y)&&Number.isFinite(p.z)));
+ assert.deepEqual(actual.startPosition,actual.route[0]);
+ assert.ok(Math.abs(Math.hypot(actual.startForward.x,actual.startForward.z)-1)<1e-8);
+ assert.ok(actual.route.every(p=>p.y===0));
+ assert.ok(actual.segments.every((s,i)=>s.toM>=s.fromM&&s.laneCount===(scene.segments[i].lanes.explicit&&!scene.segments[i].lanes.ambiguous?scene.segments[i].lanes.slots.length:0)&&s.separatorOffsets.length===Math.max(0,s.laneCount-1)));
+ assert.ok(actual.hazards.every((h,i)=>h.id===String(scene.hazards[i].id)&&h.mapped===scene.hazards[i].mapped));
+});
