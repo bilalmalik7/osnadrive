@@ -1,6 +1,10 @@
 # Reference-city package
 
-This registry is intentionally empty until the first legitimate source datasets are imported.
+The first pilot contains Neumarkt ↔ Westerberg, derived from two dated OpenStreetMap
+API extracts. The data in `routes/` is © OpenStreetMap contributors and distributed
+under ODbL 1.0: https://www.openstreetmap.org/copyright and
+https://opendatacommons.org/licenses/odbl/1-0/. The code is separate. The original source
+URLs and merged input SHA-256 are in the manifest and bundles.
 The app will prefer a versioned same-origin route bundle for an exact route when available,
 falling back to the existing public routing service when unavailable. No route is fabricated.
 
@@ -30,7 +34,7 @@ falling back to the existing public routing service when unavailable. No route i
 
 Manifest: `{"schema":1,"city":"osnabrueck","version":"YYYY-MM-DD-r1","routes":[{"id":"neumarkt-westerberg","from":[52.2727,8.0449],"to":[52.2838,8.023]}]}`
 
-Each `routes/<id>.json` contains:
+Each `routes/<id>.json` (or `.json.gz` for entries with `encoding: gzip`) contains:
 - schema: 1
 - id: matching manifest id
 - routing: a valid OSRM-format car-route response
@@ -39,5 +43,11 @@ Each `routes/<id>.json` contains:
 - optional QA metadata with actual field observations; no invented accuracy claims
 
 Run `node scripts/validate-city-pack.mjs` to validate structure; add `--release` after the manifest path
-to require at least six routes. Passing schema validation does not certify geometric correctness or rights.
+to require at least twelve direction routes. Passing schema validation does not certify geometric correctness or rights.
 A populated bundle must be reviewed prior to production publication.
+
+## Pilot audit, 2027-01-02
+
+See `scripts/import-osm-city.md` for reproducible import. Both directions complete in guided and assisted headless replay with no traffic (density 0). Geometry matched to OSM: 100% in both directions. Forward: 3117.6 m, explicit width 17.1%, explicit speed 99.6%, explicit lanes 66.9%. Reverse: 3297.1 m, explicit width 20.5%, explicit speed 94.3%, explicit lanes 64.3%. Start/end snaps 19.5 m and 46.8 m to public road nodes. Two unsupported restriction relations remain in the extract; route legality, sign positions and traffic-signal phase plans need local review. No surveyed lane-center data, validated road-deck elevations or traffic volume data yet. Automated road matching is not a survey accuracy measurement.
+
+`node scripts/audit-city-route.mjs` replays each bundle; it is not a device/browser test.

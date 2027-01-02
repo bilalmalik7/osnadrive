@@ -324,7 +324,7 @@ export class Scene3D {
     for (const a of world.agents) {
       const ps = world.agentPose(a);
       if (a.kind === 'car') place('a' + a.id, () => this.makeCar(a.id * 7.7), ps.p, ps.h, o => this.animCar(o, a, dt, false));
-      else if (a.kind === 'bike') place('a' + a.id, () => this.makeBike(a.id), ps.p, ps.h, o => { o.mixer.update(dt); spinBike(o, a.v * dt); });
+      else if (a.kind === 'bike') place('a' + a.id, () => this.makeBike(a.id), ps.p, ps.h, o => { const travel=(a.motionV??0)*dt; o.mixer.update(travel>0?dt:0); spinBike(o,travel); });
       else place('a' + a.id, () => this.makePerson(a.id, 'idle'), ps.p, ps.h, o => {
         const want = a.delay > 0 ? 'idle' : 'walk';
         if (want !== o.cur && o.actions[want]) { o.actions[o.cur]?.fadeOut(0.3); o.actions[want].reset().fadeIn(0.3).play(); o.cur = want; }

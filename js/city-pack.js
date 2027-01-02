@@ -9,6 +9,7 @@ export function validateCityManifest(m){
   const ids=new Set();
   for(const entry of m.routes){
     if(!idOk(entry.id)||ids.has(entry.id)||!finitePoint(entry.from)||!finitePoint(entry.to))throw new Error('Invalid city-pack route entry');
+    if(entry.encoding!==undefined&&entry.encoding!=='gzip')throw new Error('Unsupported route encoding');
     ids.add(entry.id);
   }
   return m;
@@ -36,9 +37,15 @@ export async function loadCityRoute(a,b,{fetcher=globalThis.fetch,manifestURL=CI
     const entry=manifest.routes.find(x=>hav(a,x.from)<12&&hav(b,x.to)<12);
     if(!entry)return null;
     const base=manifestURL.slice(0,manifestURL.lastIndexOf('/')+1);
-    const rr=await fetcher(base+'routes/'+entry.id+'.json',{signal:AbortSignal.timeout(3500)});
+    const rr=await fetcher(base+'routes/'+entry.id+'.json'+(entry.encoding==='gzip'?'.gz':''),{signal:AbortSignal.timeout(8000)});
     if(!rr.ok)return null;
-    const pack=validateCityRoute(await rr.json(),entry);
+    let data;
+    if(entry.encoding==='gzip'){
+      const bytes=new Uint8Array(await rr.arrayBuffer());
+      const body=bytes[0]===31&&bytes[1]===139 ? new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))) : new Response(bytes);
+      data=await body.json();
+    }else data=await rr.json();
+    const pack=validateCityRoute(data,entry);
     return {...pack,version:manifest.version};
   }catch(err){console.warn('City route bundle unavailable or invalid; falling back to live routing',err);return null;}
 }

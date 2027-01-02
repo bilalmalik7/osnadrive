@@ -26,11 +26,7 @@ function actorPosition(world,a){
 }
 function closeActor(world, a, max=48){
   const ep=actorPosition(world,world.ego), ap=actorPosition(world,a);
-  if(ep&&ap)return hav(ep,ap)<=max;
-  // No invented position. When the actor's explicit route-distance exists,
-  // both participants still have a measurable separation.
-  const rd=routeDistance(a);
-  return finite(rd)&&Math.abs(rd-world.ego.d)<=max;
+  return Boolean(ep&&ap&&hav(ep,ap)<=max);
 }
 function usableArm(a){return Boolean(a?.inflow&&Array.isArray(a.path)&&a.path.length>=2&&a.path.every(validPoint)&&finite(a.brg));}
 
@@ -146,7 +142,14 @@ export function quizContext(world,key,event={}){
       return !h.inferred&&signalState(world,h)==='red' ? accept('Actual red signal',h):reject('Signal is not red');
     case 'signalbike':{
       if(h.inferred||signalState(world,h)!=='red')return reject('Signal is not red');
-      const bike=(world.agents||[]).find(a=>a.kind==='bike'&&a.signalId===h.id&&actualAgent(a)&&finite(a.stopS)&&Math.abs(a.s-a.stopS)<2.5&&closeActor(world,a,38));
+      const bike=(world.agents||[]).find(a=>{
+        if(a.kind!=='bike'||a.signalId!==h.id||!actualAgent(a)||!finite(a.stopS)||Math.abs(a.s-a.stopS)>.3||!closeActor(world,a,38))return false;
+        const pos=actorPosition(world,a), stop=m.line?.at(h.stopDist);
+        if(!pos||!validPoint(stop?.p)||!finite(stop.brg))return false;
+        const lateral=Math.sin(angDiff(stop.brg,bearing(stop.p,pos))*Math.PI/180)*hav(stop.p,pos);
+        const projected=m.line.project(pos,Math.max(6,(roadAt(m,h.stopDist)?.width||6)/2+1));
+        return finite(projected)&&Math.abs(projected-h.stopDist)<=5&&lateral>.25;
+      });
       return bike?accept('Live cyclist waiting at this red signal',bike):reject('No cyclist waiting beside the signal');
     }
     case 'pedsignal':

@@ -28,6 +28,14 @@ export function sidewalkSides(tags={}){
     return tags.sidewalk==='both'||tags.sidewalk===name;
   });
 }
+// The painted lane, spawning and question eligibility must use the same tags.
+export function hasRightCycleLane(seg){
+  const tags=seg.tags||{},side=seg.fwd?'right':'left';
+  const lane=tags['cycleway:'+side]??tags['cycleway:both']??tags.cycleway;
+  const direction=tags['cycleway:'+side+':oneway']??tags['cycleway:both:oneway'];
+  return ['lane','exclusive'].includes(lane)&&tags.bicycle!=='no'&&
+    !(direction==='-1'&&seg.fwd)&&!(['yes','1','true'].includes(direction)&&!seg.fwd);
+}
 export function laneMarkingOffsets(seg){
   if(seg.tags?.lane_markings==='no'||!Number.isInteger(seg.lanes)||seg.lanes<2||seg.lanes>10)return [];
   const width=seg.width||6;

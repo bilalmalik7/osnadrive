@@ -1,7 +1,7 @@
 // Traffic simulation: the learner car (ego), other cars, oncoming traffic,
 // cross traffic, pedestrians, cyclists, traffic lights and level crossings.
 import { local, move, clamp, Line, angDiff } from './geo.js';
-import { laneCenter, routePose } from './road.js';
+import { laneCenter, routePose, hasRightCycleLane } from './road.js';
 import { PracticeScore, driverStep, inputState } from './practice.js';
 
 const COLORS = ['#e8e8e8', '#222831', '#b71c1c', '#9e9e9e', '#0d47a1', '#2e7d32', '#f5f5f5', '#4e342e', '#37474f', '#c62828', '#fbc02d', '#546e7a'];
@@ -212,9 +212,8 @@ export class World {
     return true;
   }
   spawnSignalBike(h){
-    const m=this.m,seg=m.segAt(h.stopDist),tags=seg.tags||{},side=seg.fwd?'right':'left';
-    // Signal bicycle scenario is only created where the bikeway is actually tagged.
-    if(![tags.cycleway,tags['cycleway:both'],tags['cycleway:'+side]].some(v=>v==='lane'||v==='exclusive')||tags.bicycle==='no')return false;
+    const m=this.m,seg=m.segAt(h.stopDist);
+    if(!hasRightCycleLane(seg))return false;
     const start=Math.max(0,h.stopDist-34),end=Math.min(m.total,h.dist+26);
     if(end-start<15)return false;
     const path=new Line(m.line.slice(start,end));
@@ -353,10 +352,12 @@ export class World {
       v.lat += clamp(lat - v.lat, -1.2 * dt, 1.2 * dt);
     }
     for (const a of this.agents) {
-      if(a.delay>0){a.delay-=dt;continue;}
+      const before=a.s;
+      if(a.delay>0){a.delay-=dt;a.motionV=0;continue;}
       const signal=a.signalId&&m.hazards.find(h=>h.id===a.signalId);
       if(signal&&a.s<=a.stopS&&this.sig(signal)!=='green')a.s=Math.min(a.stopS,a.s+a.v*dt);
       else a.s+=a.v*dt;
+      a.motionV=dt>0?(a.s-before)/dt:0;
     }
     this.agents = this.agents.filter(a => a.s < a.L);
     this.vehicles = this.vehicles.filter(v => v === e || (v.lane === 'fwd'

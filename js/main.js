@@ -8,12 +8,14 @@ import { angDiff, clamp } from './geo.js';
 import { inputState } from './practice.js';
 import { examModel, examResult } from './exam.js';
 import { loadCityRoute } from './city-pack.js';
+import { hasRightCycleLane } from './road.js';
 import { quizContext } from './quiz-context.js';
 
 const PRESETS = [
   { name: 'Hbf → Dom', desc: 'City centre, many traffic lights', a: [52.2728, 8.0618], an: 'Osnabrück Hauptbahnhof', b: [52.2776, 8.0440], bn: 'Dom St. Peter' },
   { name: 'Altstadt → Wüste', desc: 'Tempo-30, right before left', a: [52.2790, 8.0420], an: 'Altstadt', b: [52.2620, 8.0300], bn: 'Wüste' },
-  { name: 'Neumarkt → Westerberg', desc: 'Uni campus', a: [52.2727, 8.0449], an: 'Neumarkt', b: [52.2838, 8.0230], bn: 'Westerberg' },
+  { name: 'Neumarkt → Westerberg', desc: 'Reference route • uni campus', a: [52.2727, 8.0449], an: 'Neumarkt', b: [52.2838, 8.0230], bn: 'Westerberg' },
+  { name: 'Westerberg → Neumarkt', desc: 'Reference route • return trip', a: [52.2838, 8.0230], an: 'Westerberg', b: [52.2727, 8.0449], bn: 'Neumarkt' },
   { name: 'Rosenplatz → Schinkel', desc: 'Residential', a: [52.2660, 8.0545], an: 'Rosenplatz', b: [52.2800, 8.0800], bn: 'Schinkel' },
   { name: 'Hbf → Nahne', desc: 'Main roads, 50-60', a: [52.2728, 8.0618], an: 'Hauptbahnhof', b: [52.2480, 8.0620], bn: 'Nahne' },
   { name: 'Eversburg → Hafen', desc: 'Wide roads', a: [52.2930, 7.9980], an: 'Eversburg', b: [52.2970, 8.0400], bn: 'Hafen' },
@@ -277,8 +279,7 @@ function onEvent(type, d) {
   if(type==='approach'&&QUIZ[d.h.type]){
     qk=d.h.type;
     if(d.h.type==='signal'){
-      const seg=S.world.m.segAt(d.h.stopDist),tags=seg.tags||{},side=seg.fwd?'right':'left';
-      const bikeLane=[tags.cycleway,tags['cycleway:both'],tags['cycleway:'+side]].some(v=>v==='lane'||v==='exclusive');
+      const bikeLane=hasRightCycleLane(S.world.m.segAt(d.h.stopDist));
       qk=bikeLane?'signalbike':'redsignal';
     }
   }

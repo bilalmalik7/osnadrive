@@ -2,7 +2,7 @@
 import { box, local, move, hav, lerpAng, D2R, clamp } from './geo.js';
 import { SIGNS, speedSign, TITLES } from './content.js';
 import { Scene3D } from './three3d.js';
-import { roadSurface, laneCenter, laneMarkingOffsets } from './road.js';
+import { roadSurface, laneCenter, laneMarkingOffsets, hasRightCycleLane } from './road.js';
 
 const STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 const M_PER_PX0 = lat => 40075016.7 * Math.cos(lat * D2R) / 512; // metres per px at zoom 0
@@ -229,10 +229,7 @@ export class Renderer {
       L(r.coords, { k: 'solid', w: 0.15, off: -(w - 0.25) });
     }
     // painted bike lanes on the right
-    const bike = s => {
-      const t = s.tags, right = s.fwd ? 'right' : 'left';
-      return [t.cycleway, t['cycleway:both'], t['cycleway:' + right]].some(v => v === 'lane' || v === 'exclusive') ? 'bike' : null;
-    };
+    const bike = s => hasRightCycleLane(s) ? 'bike' : null;
     for (const r of runs(bike)) {
       const w = (r.s.width || 6) / 2;
       L(r.coords, { k: 'bike', w: 1.5, off: w - 0.9 });

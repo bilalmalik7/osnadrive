@@ -19,3 +19,12 @@ test('invalid path, absent provenance, remote endpoint or missing geometry rejec
  assert.throws(()=>validateCityRoute(bundle,{...entry,to:[52.29,8.04]}));
  assert.throws(()=>validateCityRoute({...bundle,osm:{elements:[]}},entry));
 });
+
+test('compressed pilot pack loads from a static host without relying on content encoding',async()=>{
+ const {gzipSync}=await import('node:zlib');
+ const m={...manifest,routes:[{...entry,encoding:'gzip'}]};
+ for(const body of [gzipSync(JSON.stringify(bundle)),Buffer.from(JSON.stringify(bundle))]){
+  const route=await loadCityRoute(from,to,{fetcher:async url=>url.endsWith('manifest.json')?new Response(JSON.stringify(m)):new Response(body)});
+  assert.equal(route.id,'fixture');
+ }
+});

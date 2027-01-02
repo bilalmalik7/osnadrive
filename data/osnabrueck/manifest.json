@@ -1,7 +1,53 @@
 {
   "schema": 1,
   "city": "osnabrueck",
-  "version": "0.1-awaiting-source",
-  "routes": [],
-  "status": "No licensed, validated data bundle has been imported yet. Live routing remains enabled."
+  "version": "2027-01-02-pilot",
+  "routes": [
+    {
+      "id": "neumarkt-westerberg",
+      "from": [
+        52.2727,
+        8.0449
+      ],
+      "to": [
+        52.2838,
+        8.023
+      ],
+      "encoding": "gzip"
+    },
+    {
+      "id": "westerberg-neumarkt",
+      "from": [
+        52.2838,
+        8.023
+      ],
+      "to": [
+        52.2727,
+        8.0449
+      ],
+      "encoding": "gzip"
+    }
+  ],
+  "verification": "structural-only; road and traffic accuracy require field validation",
+  "provenance": [
+    {
+      "name": "OpenStreetMap API 0.6, merged bounding-box extracts",
+      "url": "https://api.openstreetmap.org/api/0.6/map?bbox=8.017,52.269,8.0345,52.289",
+      "licence": "ODbL 1.0",
+      "attribution": "© OpenStreetMap contributors",
+      "licenceUrl": "https://www.openstreetmap.org/copyright",
+      "retrieved": "2027-01-02",
+      "inputSha256": "bdbb44bf97d339fed035aff58f87e55930a4b540a8e7319772db1b7f812c09fc"
+    },
+    {
+      "name": "OpenStreetMap API 0.6, merged bounding-box extracts",
+      "url": "https://api.openstreetmap.org/api/0.6/map?bbox=8.0345,52.269,8.052,52.289",
+      "licence": "ODbL 1.0",
+      "attribution": "© OpenStreetMap contributors",
+      "licenceUrl": "https://www.openstreetmap.org/copyright",
+      "retrieved": "2027-01-02",
+      "inputSha256": "bdbb44bf97d339fed035aff58f87e55930a4b540a8e7319772db1b7f812c09fc"
+    }
+  ],
+  "unsupportedRestrictionCount": 2
 }
